@@ -16,6 +16,7 @@ pub(crate) fn run_backend(
     ui_lease: UiLease,
     live_joystick: LiveJoystick,
     args: Vec<String>,
+    boat: &str,
 ) {
     let result = (|| -> Result<(), String> {
         let attached = std::env::var("MISSION_CONTROL_ATTACH").ok();
@@ -53,8 +54,7 @@ pub(crate) fn run_backend(
                 let python = std::env::var("MISSION_CONTROL_PYTHON").unwrap_or("python3".into());
                 let root = std::env::var("MISSION_CONTROL_ROOT").unwrap_or_else(|_| "..".into());
                 let mut process = Command::new(python)
-                    .args(["-m", "boats.heron.backend.bridge", "--rerun-url", &url])
-                    .args(args)
+                    .args(backend_arguments(boat, &url, args)?)
                     .current_dir(root)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
@@ -71,6 +71,12 @@ pub(crate) fn run_backend(
                 reader.read_line(&mut line).map_err(|e| e.to_string())?;
                 let ready: Value = serde_json::from_str(&line)
                     .map_err(|e| format!("Backend did not start: {e}"))?;
+                if boat == "surveyor" && (ready["boat"] != "surveyor" || ready["api_version"] != 1)
+                {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    return Err("Surveyor backend identity could not be verified".into());
+                }
                 // This reader runs independently of HTTP commands, telemetry polling and Rerun.
                 let display = live_joystick.clone();
                 std::thread::spawn(move || {
@@ -264,7 +270,8 @@ pub(crate) fn run_backend(
             if !ui_expired && lease_expired {
                 if let Err(error) = api.call(
                     "/command",
-                    Some(json!({"action":"manual_active", "active":false})),
+                    Some(json!({"action":"manual_active", "active":false,
+                        "reason":"Control window stopped responding for 750 ms"})),
                 ) {
                     let _ = events.send(Event::Error(error));
                 }
@@ -334,5 +341,66 @@ fn make_api(root: String, token: String) -> Api {
             .timeout_global(Some(Duration::from_secs(2)))
             .build()
             .into(),
+    }
+}
+
+fn backend_arguments(boat: &str, url: &str, args: Vec<String>) -> Result<Vec<String>, String> {
+    if boat == "heron" {
+        return Ok([
+            vec![
+                "-m".into(),
+                "boats.heron.backend.bridge".into(),
+                "--rerun-url".into(),
+                url.into(),
+            ],
+            args,
+        ]
+        .concat());
+    }
+    let mut output = vec![
+        "-m".into(),
+        "boats.surveyor.backend.bridge".into(),
+        "--managed".into(),
+        "--no-ip-setup".into(),
+        "--workspace".into(),
+        "--allow-commands".into(),
+        "--rerun-url".into(),
+        url.into(),
+    ];
+    let mut input = args.into_iter();
+    let mut sensors = true;
+    while let Some(arg) = input.next() {
+        match arg.as_str() {
+            "--host" | "--port" | "--log" | "--fiu-root" => {
+                let value = input.next().ok_or("Missing Surveyor option value")?;
+                output.extend([arg, value]);
+            }
+            "--no-sensors" => sensors = false,
+            _ => return Err(format!("Unsupported Surveyor option: {arg}")),
+        }
+    }
+    if !sensors {
+        output.push("--sensors".into());
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod boat_tests {
+    use super::*;
+    #[test]
+    fn surveyor_owns_its_backend_and_workspace_options() {
+        let args = backend_arguments(
+            "surveyor",
+            "rerun+http://127.0.0.1:1234/proxy",
+            vec!["--no-sensors".into()],
+        )
+        .unwrap();
+        assert!(args.contains(&"boats.surveyor.backend.bridge".into()));
+        assert!(args.contains(&"--workspace".into()));
+        assert!(args.contains(&"--allow-commands".into()));
+        assert_eq!(args.last().unwrap(), "--sensors");
+        assert!(!args.contains(&"boats.heron.backend.bridge".into()));
+        assert!(backend_arguments("surveyor", "url", vec!["--demo".into()]).is_err());
     }
 }

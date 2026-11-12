@@ -26,6 +26,13 @@ cannot be combined with `--attach`. No-GPS testing inherits the running backend'
 setting; `--no-gps` with `--attach` verifies that it was already enabled at startup
 and cannot enable it on an ordinary app.
 
+The `boats/heron/experiments/motion_timed/` cases accept `--seconds 10` to override
+total input time per case, excluding setup and cleanup. Ramp divides this equally
+between acceleration and deceleration; zigzag divides it across four legs;
+straight, turn and spin cases hold constant input for the full duration.
+Without `--only`, each selected case gets that duration. Unsupported experiments
+reject the option. See the [timed suite](../boats/heron/experiments/motion_timed/README.md).
+
 To start a separate backend instead:
 
 ```bash

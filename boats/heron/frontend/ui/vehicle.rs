@@ -19,6 +19,56 @@ pub(super) fn accent_button(
 }
 
 impl MissionControl {
+    fn thruster_limit_controls(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Thruster limits");
+        let limits = self.state["thruster_limits"].clone();
+        let busy = limits["busy"].as_bool() == Some(true);
+        let ready = limits["ready"].as_bool() == Some(true);
+        let available = self.flag("connected") && !self.flag("armed")
+            && self.state["vehicle_confirmed"]["armed"].as_bool() != Some(true)
+            && !busy && self.state["sdk"]["control"]["status"] != "active";
+        if ui.add_enabled(available, egui::Button::new("Read vehicle limits")).clicked() {
+            self.thruster_limit_draft = None;
+            self.command("thruster_limits_read", json!({}));
+        }
+        let confirmed_at = limits["confirmed_at"].as_f64();
+        if ready && (self.thruster_limit_draft.is_none() || confirmed_at != self.thruster_limit_confirmed_at) {
+            self.thruster_limit_confirmed_at = confirmed_at;
+            self.thruster_limit_draft = Some([
+                limits["sides"]["left"]["percent"].as_i64().unwrap_or(100),
+                limits["sides"]["right"]["percent"].as_i64().unwrap_or(100),
+            ]);
+        }
+        let mut draft = self.thruster_limit_draft.unwrap_or([100, 100]);
+        ui.add_enabled_ui(available && ready, |ui| {
+            for (index, side, label) in [(0, "left", "Left limit"), (1, "right", "Right limit")] {
+                ui.add(egui::Slider::new(&mut draft[index], 0..=100).text(label).suffix("%"));
+                let value = &limits["sides"][side];
+                if let Some(percent) = value["percent"].as_i64() {
+                    ui.small(format!("Confirmed {percent}% · output {} · {}–{} µs (neutral {})",
+                        value["channel"], value["minimum"], value["maximum"], value["neutral"]));
+                } else {
+                    ui.small("Confirmed percentage unavailable; apply both limits to restore a consistent range.");
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Apply limits").clicked() {
+                    self.command("thruster_limits_apply", json!({"left":draft[0], "right":draft[1]}));
+                }
+                if ui.button("Restore 100%").clicked() {
+                    draft = [100, 100];
+                    self.command("thruster_limits_apply", json!({"left":100, "right":100}));
+                }
+            });
+        });
+        if self.thruster_limit_draft.is_some() {
+            self.thruster_limit_draft = Some(draft);
+        }
+        ui.small(limits["status"].as_str().unwrap_or("Read vehicle limits before adjusting."));
+        ui.small("Disarm between adjustments. Limits scale forward and reverse output around neutral and persist on the autopilot. 100% restores the original range.");
+        ui.small("Keep the weaker thruster at 100%; reduce the stronger side until straight runs balance. Percentages describe output range, not measured RPM or thrust.");
+    }
+
     /// Live telemetry belongs to the window chrome, outside the workspace tabs.
     pub(crate) fn telemetry_strip(&self, ui: &mut egui::Ui) {
         let replay = self.recording_busy
@@ -104,7 +154,7 @@ impl MissionControl {
             ui.label("Heading");
             ui.monospace(value("heading", 0, "°"));
             ui.separator();
-            let gps = live && self.number("fix") >= 2.0;
+            let gps = live && if self.is_surveyor() { self.flag("gps_ready") } else { self.number("fix") >= 2.0 };
             ui.colored_label(
                 if gps { GREEN } else { AMBER },
                 if gps { "GPS" } else { "GPS unavailable" },
@@ -133,7 +183,11 @@ impl MissionControl {
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.colored_label(RED, "KILL SWITCH ENGAGED · Drive commands blocked");
-                    ui.small("MANUAL + neutral requested. Reset to enable new commands.");
+                    ui.small(if self.is_surveyor() {
+                        "Standby requested. Reset to enable new commands."
+                    } else {
+                        "MANUAL + neutral requested. Reset to enable new commands."
+                    });
                     ui.small(format!(
                         "Vehicle-reported mode: {} · {}",
                         self.state["vehicle_confirmed"]["mode"]
@@ -184,6 +238,13 @@ impl MissionControl {
 
     /// Operational controls remain visible when the detail tab changes.
     pub(crate) fn vehicle_controls(&mut self, ui: &mut egui::Ui) {
+        if self.is_surveyor() {
+            egui::ScrollArea::vertical()
+                .id_salt("surveyor-control-modes")
+                .max_height(ui.available_height() * 0.55)
+                .show(ui, |ui| self.surveyor_controls(ui));
+            return;
+        }
         let mode = self.state["mode"].as_str().unwrap_or("STARTING").to_owned();
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
@@ -272,6 +333,10 @@ impl MissionControl {
     }
 
     pub(crate) fn controls(&mut self, ui: &mut egui::Ui) {
+        if !self.is_surveyor() {
+            self.thruster_limit_controls(ui);
+            ui.separator();
+        }
         ui.heading("Joystick");
         let connected = self.joystick["connected"].as_bool() == Some(true);
         ui.colored_label(
@@ -361,6 +426,12 @@ impl MissionControl {
             ));
         });
         ui.collapsing("Control diagnostics", |ui| {
+            if self.is_surveyor() {
+                let output=&self.state["last_command"];
+                ui.small(format!("Last Surveyor command: {}",output));
+                ui.small("Transport writes are not firmware acknowledgments. Surveyor command and status fields are available in Recordings & layers.");
+                return;
+            }
             let output = &self.state["control_output"];
             if output["sent"].as_bool() == Some(true) {
                 ui.small(format!(

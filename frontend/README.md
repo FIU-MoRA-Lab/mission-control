@@ -14,10 +14,15 @@ source lives directly here; `Cargo.toml` points at `main.rs`, so no additional
 | `../boats/heron/frontend/ui/` | Heron telemetry, camera, recordings, plots and window layout |
 | `ui/map_controls.rs` | Shared waypoint editor and lake controls |
 | `../boats/heron/frontend/bridge/` | Heron protocol, API client and Python child-process worker |
+| `../boats/surveyor/frontend/controls.rs` | Surveyor mode/thrust/heading controls within the shared workspace |
 
 `main.rs` and `ui/mod.rs` include Heron modules through explicit Rust paths.
 Map rendering stays shared; additional boat integrations will supply their own
-controls, fields and layouts. Each instance owns one boat. Surveyor is pending.
+controls and fields. Each instance owns one boat. Both boats use the same Rerun
+receiver, application layout, map/camera views, recording tabs and field controls.
+The shared worker chooses a boat-specific Python backend. Surveyor does not start
+Heron's controller or send MAVLink commands; its workspace enables its own
+expiring command capabilities and translates controls to Surveyor modes.
 
 From the repository root:
 

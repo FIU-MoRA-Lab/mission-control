@@ -1,0 +1,383 @@
+"""Surveyor commands/data behind the common map, control and recording workspace."""
+from dataclasses import replace
+import json
+from pathlib import Path
+import queue
+import threading
+import time
+import uuid
+
+from backend.bridge.validation import coordinates, file_path, number
+from boats.heron.backend.input.joystick import JoystickReader
+from boats.heron.backend.mapping.lake import LakeSafetyGeometry
+from ..controller.missions import Route, Waypoint
+from ..sensor_service import SensorService
+from ..visualization import SurveyorVisualization, chart_presets, descriptor
+from .runtime import SurveyorBackend
+
+
+# Sample the latest HID state at 50 Hz. This is independent of UI polling,
+# rendering, and the 20 Hz input-recording cadence; no target queue is replayed.
+MANUAL_CONTROL_PERIOD = 0.02
+
+
+class SurveyorWorkspace(SurveyorBackend):
+    def __init__(self, controller, sensors, tiles, url, *, inputs=True):
+        super().__init__(controller, sensors=sensors)
+        self.tiles = tiles
+        self.geometry = LakeSafetyGeometry()
+        self.visualization = SurveyorVisualization(controller.recorder, tiles, url)
+        self.visualization.geometry(self.geometry.lake_geojson())
+        self.basemap = self.visualization.basemap
+        self._waypoints = []
+        self._recovery = None
+        self._throttle = 20
+        self._ui_id = None
+        self._last_ui = 0.0
+        self._manual_active = False
+        self._auto_start = None
+        self._sample = (0, 0, "NO JOYSTICK")
+        self._sample_at = 0.0
+        self._input_lock = threading.Lock()
+        self._queue = queue.Queue(maxsize=1)
+        self.gamepad = JoystickReader(self._queue, self._joystick_sample) if inputs else None
+        self._stop_ui = threading.Event()
+        self._thread_ui = threading.Thread(target=self._loop, name="surveyor-workspace", daemon=True)
+        self._thread_visual = threading.Thread(target=self._visual_loop, name="surveyor-visualization", daemon=True)
+        self._lake = self.geometry.lake_geojson()
+        self._workspace_error = None
+        self._catalogs = {}
+        self._replay_lock = threading.Lock()
+        self._replay = None
+        self._last_input_record = 0.0
+
+    def _joystick_sample(self, throttle, yaw, source, positions=None, raw_axes=None, timestamp_ns=None):
+        with self._input_lock:
+            self._sample = (throttle, yaw, source, positions or {})
+            self._sample_at = time.monotonic() if source.startswith("GAMEPAD") else 0
+
+    def joystick_state(self):
+        with self._input_lock:
+            sample = self._sample
+            return dict(sample[3] if len(sample)>3 else {}, connected=time.monotonic()-self._sample_at < .4,
+                        error=self.gamepad.error if self.gamepad else "Joystick disabled",
+                        calibration=self.gamepad.calibration.snapshot() if self.gamepad else {})
+
+    def start(self):
+        super().start()
+        if self.gamepad: self.gamepad.start()
+        self._thread_ui.start()
+        self._thread_visual.start()
+        return self
+
+    def _release_ui(self):
+        self._manual_active = False
+        self._auto_start = None
+        identifier, self._ui_id = self._ui_id, None
+        if identifier is not None:
+            super().command("release", {"id":identifier})
+
+    def _ui_command(self, action, data=None, *, touch_ui=True):
+        if self._ui_id is None:
+            self._ui_id = super().command("acquire", {"label":"Native Surveyor UI"})["id"]
+        if touch_ui: self._last_ui = time.monotonic()
+        try:
+            return super().command(action, dict(data or {}, id=self._ui_id))
+        except Exception:
+            self._release_ui()
+            raise
+
+    def _loop(self):
+        next_tick = time.monotonic() + MANUAL_CONTROL_PERIOD
+        while not self._stop_ui.wait(max(0.0, next_tick - time.monotonic())):
+            # Account for work done during this tick instead of adding a full
+            # sleep after it. If delayed, use the newest sample and skip missed
+            # deadlines rather than bursting old commands to the controller.
+            next_tick = time.monotonic() + MANUAL_CONTROL_PERIOD
+            try:
+                with self._lock:
+                    if self._ui_id:
+                        if time.monotonic()-self._last_ui >= .75:
+                            self._release_ui()
+                        elif self._manual_active:
+                            with self._input_lock: throttle, yaw, source = self._sample[:3]; age=time.monotonic()-self._sample_at
+                            if age >= .4 or not source.startswith("GAMEPAD"):
+                                self._release_ui()
+                            else:
+                                # Heron HID axes are normalized to +/-1000.
+                                # Convert to percent, then apply the reference
+                                # Surveyor's +/-70 cap independently per axis.
+                                self._ui_command("thruster", self.joystick_target(throttle,yaw), touch_ui=False)
+                        else:
+                            # UI polls alone may refresh only the UI's own capability.
+                            super().command("renew", {"id":self._ui_id})
+                    if self._auto_start:
+                        mission = self.missions.snapshot()
+                        if mission and mission["id"] == self._auto_start:
+                            if mission["status"] == "uploaded":
+                                self._ui_command("mission_start", {"mission_id":self._auto_start}, touch_ui=False)
+                                self._auto_start = None
+                            elif mission["status"] in {"failed", "cancelled"}: self._auto_start = None
+                if self.joystick_state()["connected"] and time.monotonic()-self._last_input_record >= .05:
+                    with self._input_lock:
+                        self.controller.recorder.record("joystick", **self._sample[3], active=self._manual_active,
+                                                        requested_throttle=self._sample[0]/10, requested_difference=self._sample[1]/10)
+                    self._last_input_record=time.monotonic()
+            except Exception as exc:
+                self._workspace_error = str(exc)
+                with self._lock:
+                    try: self._release_ui()
+                    except Exception: pass
+
+    def _visual_loop(self):
+        """Viewer/GPU/network work must never delay control or HTTP snapshots."""
+        last_camera = None
+        while not self._stop_ui.wait(.1):
+            try:
+                with self._lock:
+                    state = super().state()
+                    route = list(self._waypoints)
+                self.visualization.snapshot(state, route)
+                if self.sensors:
+                    try:
+                        jpeg, metadata = self.sensors.camera_frame()
+                        if metadata["sequence"] != last_camera:
+                            self.visualization.camera(jpeg, metadata["acquired_ns"])
+                            last_camera = metadata["sequence"]
+                    except OSError: pass
+            except Exception as exc:
+                self._workspace_error = str(exc)
+
+    @staticmethod
+    def joystick_target(throttle,difference):
+        return dict(thrust=int(max(-70,min(70,throttle/10))),
+                    thrust_diff=int(max(-70,min(70,difference/10))))
+
+    def state(self, refresh_ui=True):
+        with self._lock:
+            state = super().state()
+            if refresh_ui: self._last_ui = time.monotonic()
+            values = state["values"]
+            attitude = state["messages"].get("PSEAA", {})
+            mission = state.get("mission") or {}
+            status = (self._workspace_error or state["recording_error"] or state["error"] or
+                      ("Surveyor connected" if state["connected"] else "Waiting for Surveyor · reconnecting"))
+            catalog = self.visualization.catalog()
+            joystick = self.joystick_state()
+            camera = dict(state["sensors"].get("camera", {}), source=self.sensors.endpoints.camera_url if self.sensors else "")
+            public = dict(state, mode=values.get("control_mode") if state["status_fresh"] else "UNKNOWN", arming_supported=False,
+                armed=False, emergency_stopped=state["stop_latched"],
+                lat=values.get("latitude_deg") if state["gps_ready"] else None,
+                lon=values.get("longitude_deg") if state["gps_ready"] else None,
+                fix=values.get("gps_fix_quality") if state["gps_ready"] else None,
+                heading=values.get("heading_magnetic_deg") if not attitude.get("stale", True) else None,
+                speed=None, battery_v=None, satellites=None, simulating=False, demo=False,
+                status=status, status_error=bool(self._workspace_error or state["error"] or state["recording_error"]),
+                manual=dict(active=self._manual_active, throttle=self._sample[0] if self._manual_active else 0,
+                            yaw=self._sample[1] if self._manual_active else 0, source="GAMEPAD" if self._manual_active else "IDLE"),
+                joystick=joystick, camera=camera,
+                health=dict(heartbeat_age=state["telemetry_age_s"], receive_errors=state["invalid_messages"], recording_error=state["recording_error"]),
+                logs=[status], vehicle_confirmed=dict(mode=values.get("control_mode")),
+                waypoints=list(self._waypoints), recovery_point=self._recovery, mission_throttle_pct=self._throttle,
+                started=mission.get("status") in {"starting","running"}, starting=mission.get("status")=="starting",
+                uploading=mission.get("status")=="uploading", close_available=len(self._waypoints)>2,
+                clear_available=bool(self._waypoints), padding_enabled=False,
+                lake=self._lake, viewer_attached=True,
+                session_directory=str(Path(self.controller.recorder.output_path).parent),
+                live_recording=str(self.visualization.stream.path), live_recording_id=self.visualization.stream.disk.get_recording_id(),
+                recording_active=str(self.visualization.stream.active_path),
+                field_catalog=catalog, chart_presets=chart_presets(catalog))
+            owner=state.get("control")
+            execution=None
+            if mission.get("status") in {"uploading","uploaded","starting","running"}:
+                execution=dict(label="Surveyor route · "+mission["status"],mode="live",
+                    elapsed_s=max(0,(time.time_ns()-mission.get("created_ns",time.time_ns()))/1e9),
+                    fraction=mission.get("waypoints_reached",0)/max(1,mission.get("waypoint_count",1)))
+            public["sdk"]=dict(control=dict(status="active",**owner) if owner and owner["label"]!="Native Surveyor UI" else None,execution=execution)
+            return public
+
+    def _editable(self):
+        mission = self.missions.snapshot() or {}
+        if mission.get("status") in {"uploading", "starting", "running"}:
+            raise RuntimeError("Stop the active mission before editing the route")
+
+    def command(self, action, data):
+        if action == "ui_power":
+            with self._lock:
+                self._workspace_error = None
+                if data.get("device") == "thrusters" and data.get("enabled") is False:
+                    # Global disable is available even when another client owns control.
+                    self._manual_active = False
+                    self._auto_start = None
+                    self._ui_id = None
+                    return super().command("power", data)
+                return self._ui_command("power", data)
+        if action == "manual_active":
+            if data.get("active") is not False: raise ValueError("Enable joystick explicitly")
+            with self._lock: self._release_ui()
+            return {"ok":True}
+        if action in {"ui_mode", "ui_thruster", "ui_heading", "ui_speed", "manual", "calibrate_joystick", "start"}:
+            with self._lock:
+                self._workspace_error = None
+                if action == "calibrate_joystick":
+                    self._release_ui()
+                    if not self.gamepad: raise ValueError("Joystick is unavailable")
+                    self.gamepad.calibration.request(); return {"ok":True}
+                if action == "manual":
+                    if not self.joystick_state()["connected"]: raise ValueError("Connect a joystick first")
+                    with self._input_lock:
+                        if any(abs(axis)>80 for axis in self._sample[:2]): raise ValueError("Center the joystick before enabling")
+                    result = self._ui_command("thruster", {"thrust":0,"thrust_diff":0})
+                    self._manual_active=True; return result
+                self._manual_active=False
+                if action == "start":
+                    self._editable()
+                    if self._recovery is None: raise ValueError("Set the mission recovery point first")
+                    route = Route(tuple(Waypoint(p["lat"],p["lon"]) for p in self._waypoints), Waypoint(self._recovery["lat"],self._recovery["lon"]), self._throttle)
+                    result = self._ui_command("route_upload", route.to_dict())
+                    self._auto_start = result["mission"]["id"]
+                    return result
+                if action == "ui_mode":
+                    mode = data.get("mode")
+                    if mode == "standby":
+                        self._release_ui(); return {"ok":True,"command":self.controller.set_standby_mode()}
+                    if mode not in {"station_keep","waypoint","hypack","erp","compass_cal"}: raise ValueError("Unsupported Surveyor mode")
+                    return self._ui_command(mode)
+                return self._ui_command({"ui_thruster":"thruster", "ui_heading":"heading", "ui_speed":"speed"}[action], data)
+        if action in {"add_waypoint","move_waypoint","remove_waypoint","clear","close_loop","mission_throttle","recovery_point","load","save","export_lake"}:
+            with self._lock:
+                self._editable()
+                if action in {"add_waypoint","move_waypoint","recovery_point"}:
+                    lat,lon=coordinates(data); point=dict(lat=lat,lon=lon)
+                    if action=="add_waypoint":
+                        if len(self._waypoints)>=256: raise ValueError("Maximum 256 waypoints")
+                        self._waypoints.append(point)
+                    elif action=="recovery_point": self._recovery=point
+                    else: self._waypoints[self._index(data)]=point
+                elif action=="remove_waypoint": self._waypoints.pop(self._index(data))
+                elif action=="clear": self._waypoints.clear()
+                elif action=="close_loop":
+                    if len(self._waypoints)>=256: raise ValueError("Maximum 256 waypoints")
+                    if self._waypoints: self._waypoints.append(dict(self._waypoints[0]))
+                elif action=="mission_throttle":
+                    from ..searobotics.commands import integer
+                    self._throttle=integer(data.get("percent"),1,70,"mission thrust")
+                elif action=="save": Path(file_path(data)).write_text(json.dumps(dict(boat="surveyor",waypoints=self._waypoints,recovery_point=self._recovery,throttle_pct=self._throttle),indent=2))
+                elif action=="load":
+                    plan=json.loads(Path(file_path(data)).read_text())
+                    points=plan.get("waypoints")
+                    if not isinstance(points,list) or not 1<=len(points)<=256: raise ValueError("Choose a Surveyor route")
+                    parsed=[dict(zip(("lat","lon"),coordinates(p))) for p in points]
+                    recovery=plan.get("recovery_point")
+                    if recovery is not None: recovery=dict(zip(("lat","lon"),coordinates(recovery)))
+                    from ..searobotics.commands import integer
+                    throttle=integer(plan.get("throttle_pct",20),1,70,"mission thrust")
+                    self._waypoints,self._recovery,self._throttle=parsed,recovery,throttle
+                elif action=="export_lake": Path(file_path(data)).write_text(json.dumps(self.geometry.lake_geojson()))
+                return {"ok":True}
+        if action=="configure_camera":
+            enabled=data.get("enabled")
+            if not isinstance(enabled,bool): raise ValueError("Camera enabled must be a boolean")
+            old=self.sensors
+            endpoints=replace(old.endpoints, camera_url=data.get("source",old.endpoints.camera_url))
+            selected=set(old.enabled)
+            if enabled: selected.add("camera")
+            else: selected.discard("camera")
+            old.close()
+            self.sensors=SensorService(endpoints,enabled=selected,recorder=self.controller.recorder)
+            self.sensors.start()
+            return {"ok":True}
+        if action in {"load_recording","load_mcap"}: return self._load_recording(file_path(data))
+        if action=="recording_catalog":
+            info=self._catalog_info(data["application_id"],data["recording_id"],data.get("entities",[]))
+            info["entity_count"]=data.get("entity_count")
+            self._catalogs[(info["application_id"],info["recording_id"])]=info
+            return info
+        if action=="configure_plots":
+            with self._replay_lock:
+                target=(data.get("application_id"),data.get("recording_id"))
+                live=("mission-control-live",self.visualization.stream.disk.get_recording_id())
+                info=None if target==live or (not any(target) and data.get("source")=="live") else self._catalogs.get(target)
+                if info is None and target!=live and data.get("source")!="live": raise ValueError("Choose a loaded recording")
+                self.visualization.configure(info["field_catalog"] if info else self.visualization.catalog(), data.get("visible_fields"), data.get("preset","fields"),info)
+                return {"ok":True}
+        if action in {"stop","reset_stop"}:
+            with self._lock:
+                self._ui_id=None; self._manual_active=False; self._auto_start=None
+                return super().command(action,data)
+        return super().command(action,data)
+
+    def _index(self,data):
+        index=data.get("index")
+        if isinstance(index,bool) or not isinstance(index,int) or not 0<=index<len(self._waypoints): raise ValueError("Choose a route point")
+        return index
+
+    @staticmethod
+    def _catalog_info(application,recording,entities):
+        if not all(isinstance(value,str) and value for value in (application,recording)): raise ValueError("Choose a recording")
+        catalog=[]
+        for entity in entities:
+            path=entity.get("path")
+            if not isinstance(path,str) or not path.startswith(("/surveyor/","/sensors/","/input/")): continue
+            value=False if entity.get("data_type")=="bool" else "" if entity.get("data_type") in {"text","state"} else 0
+            field=descriptor(path,value,"Recorded Surveyor fields")
+            if entity.get("data_type")=="state": field["data_type"]="state"
+            catalog.append(field)
+        return dict(application_id=application,recording_id=recording,field_catalog=catalog,
+                    chart_presets=chart_presets(catalog),visible_fields=[f["id"] for f in catalog if f["default"]])
+
+    def _load_recording(self,filename):
+        with self._replay_lock:
+            with self._lock: self._release_ui()
+            path=Path(filename)
+            if path.suffix.lower()==".rrd":
+                from ..visualization import open_rrd
+                destination=Path(self.controller.recorder.output_path).parent/"replay"/uuid.uuid4().hex/"recording.rrd"
+                info=open_rrd(path,url=self.visualization.url,destination=destination)
+            elif path.suffix.lower() in {".jsonl",".mcap"}:
+                from ..recording import SurveyorRecorder
+                output=Path(self.controller.recorder.output_path).parent/"replay"/uuid.uuid4().hex/"events.jsonl"
+                replay_recorder=SurveyorRecorder(output)
+                adapter=SurveyorVisualization(replay_recorder,self.tiles,self.visualization.url)
+                adapter.geometry(self.geometry.lake_geojson())
+                adapter.recorder.output_path=path # Resolve sampled JPEGs beside the source log.
+                count=0
+                try:
+                    if path.suffix.lower()==".mcap":
+                        from mcap.reader import make_reader
+                        with path.open("rb") as source:
+                            for _,_,message in make_reader(source).iter_messages():
+                                event=json.loads(message.data)
+                                if event.get("boat")!="surveyor": raise ValueError("Choose a Surveyor recording")
+                                if count==0: adapter.started_ns=event["timestamp_ns"]
+                                adapter.event(event); count+=1
+                    else:
+                        with path.open() as source:
+                            for line in source:
+                                event=json.loads(line)
+                                if event.get("boat")!="surveyor": raise ValueError("Choose a Surveyor recording")
+                                if count==0: adapter.started_ns=event["timestamp_ns"]
+                                adapter.event(event); count+=1
+                    catalog=adapter.catalog()
+                    adapter.configure(catalog,[f["id"] for f in catalog if f["default"]])
+                    info=dict(application_id="mission-control-live",recording_id=adapter.stream.disk.get_recording_id(),
+                              field_catalog=catalog,chart_presets=chart_presets(catalog),visible_fields=[f["id"] for f in catalog if f["default"]],
+                              filename=path.name,format=path.suffix[1:],messageCount=count,streams=len(adapter.channels),rerun_path=str(adapter.stream.path))
+                    adapter.stream.flush(timeout_sec=30)
+                finally: adapter.close()
+            else: raise ValueError("Choose a Surveyor MCAP, JSONL, or RRD recording")
+            self._catalogs[(info["application_id"],info["recording_id"])]=info
+            self._replay=info
+            return info
+
+    def close(self):
+        self._stop_ui.set()
+        if self.gamepad:
+            self.gamepad.running=False
+            if self.gamepad.is_alive(): self.gamepad.join(timeout=2)
+        if self._thread_ui.is_alive(): self._thread_ui.join(timeout=3)
+        if self._thread_visual.is_alive(): self._thread_visual.join(timeout=3)
+        try: super().close()
+        finally:
+            try: self.visualization.close()
+            finally: self.tiles.close()

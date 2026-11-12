@@ -1,0 +1,129 @@
+"""Bounded background JSONL event recording with explicit failure reporting.
+
+Raw telemetry and command attempts are preserved alongside decoded fields.
+Ground-station acquisition time is separate from unavailable onboard time.
+Optional subscribers write the workspace's MCAP/Rerun adapters on the recorder
+worker; this module owns no vehicle behavior.
+"""
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import queue
+import threading
+import time
+import uuid
+
+from backend.paths import data_directory, partial_path, publish_file
+
+
+class SurveyorRecorder:
+    def __init__(self, path=None, *, queue_size=4096):
+        if queue_size <= 0:
+            raise ValueError("queue_size must be positive")
+        name = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
+        self.output_path = Path(path) if path is not None else data_directory() / "logs" / "surveyor" / name / "events.jsonl"
+        self.active_path = partial_path(self.output_path)
+        self.error = None
+        self._queue = queue.Queue(maxsize=queue_size)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._file = None
+        self._closed = False
+        self._subscribers = []
+
+    def subscribe(self, callback):
+        """Observe admitted events on the recorder worker, never the control path."""
+        with self._lock:
+            self._subscribers.append(callback)
+
+    def open(self):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Surveyor recorder is closed")
+            if self._thread is not None:
+                return
+            self.output_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.output_path.exists():
+                raise FileExistsError(self.output_path)
+            self._file = self.active_path.open("x", encoding="utf-8")
+            self._thread = threading.Thread(target=self._run, name="surveyor-recorder", daemon=True)
+            self._thread.start()
+
+    def record(self, event, **data):
+        with self._lock:
+            if self._closed or self._thread is None or self.error:
+                self.error = self.error or "Surveyor recorder is not open"
+                return False
+            stamp = time.time_ns()
+            payload = dict(schema_version=1, boat="surveyor", event=event,
+                           timestamp_ns=stamp, clock="ground_station",
+                           monotonic_ns=time.monotonic_ns(), onboard_timestamp_ns=None,
+                           data=deepcopy(data))
+            try:
+                self._queue.put_nowait(json.dumps(payload, allow_nan=False) + "\n")
+            except (queue.Full, ValueError, TypeError) as exc:
+                self.error = f"Surveyor event recording failed: {type(exc).__name__}: {exc}"
+                return False
+            return True
+
+    def record_camera_frame(self, jpeg, *, acquired_ns, sequence):
+        """Write media on the camera worker, never on the control/receive path.
+
+        Sensor workers must be joined before closing the recorder. The event is
+        admitted only after its JPEG has been published beside the session log.
+        """
+        with self._lock:
+            if self._closed or self._thread is None or self.error:
+                self.error = self.error or "Surveyor recorder is not open"
+                return False
+        relative = Path(self.output_path.stem + "_media") / "camera" / f"{sequence:08d}_{uuid.uuid4().hex}.jpg"
+        destination = self.output_path.parent / relative
+        active = partial_path(destination)
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with active.open("xb") as stream:
+                stream.write(jpeg)
+            publish_file(active, destination)
+        except OSError as exc:
+            self.error = f"Surveyor camera recording failed: {exc}"
+            return False
+        return self.record("sensor_camera_frame", acquired_ns=acquired_ns, sequence=sequence,
+                           path=relative.as_posix(), media_type="image/jpeg", bytes=len(jpeg))
+
+    def _run(self):
+        try:
+            while not self._stop.is_set() or not self._queue.empty():
+                try:
+                    line = self._queue.get(timeout=0.1)
+                except queue.Empty:
+                    self._file.flush()
+                    continue
+                self._file.write(line)
+                if self._subscribers:
+                    event = json.loads(line)
+                    for callback in self._subscribers:
+                        callback(event)
+            self._file.flush()
+        except Exception as exc:
+            self.error = f"Surveyor event recording failed: {exc}"
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            if self._thread.is_alive():
+                self.error = "Surveyor recorder did not finish draining"
+                return
+        if self._file is not None:
+            try:
+                self._file.close()
+                if not self.error:
+                    publish_file(self.active_path, self.output_path)
+            except OSError as exc:
+                self.error = f"Surveyor recording finalization failed: {exc}"

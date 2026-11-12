@@ -126,6 +126,9 @@ class VehicleTelemetry:
                             controller._motor_test_ack = (msg.result, time.monotonic())
 
                     elif msg_type == 'PARAM_VALUE':
+                        if (msg.get_srcSystem() != controller.master.target_system or
+                                msg.get_srcComponent() != (controller.autopilot_component or 1)):
+                            continue
                         key = msg.param_id
                         if isinstance(key, bytes):
                             key = key.decode('ascii', errors='replace')

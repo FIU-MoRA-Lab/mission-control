@@ -1,9 +1,9 @@
 """Private loopback connection discovery, scoped to this checkout/data directory."""
 from contextlib import contextmanager
-import json
 import os
 from pathlib import Path
 from boats.heron.paths import data_directory
+from backend.bridge.discovery import publish_connection
 
 
 def endpoint_path():
@@ -13,18 +13,6 @@ def endpoint_path():
 @contextmanager
 def publish_endpoint(port, token):
     path = endpoint_path()
-    path.parent.mkdir(parents=True,exist_ok=True)
     value = {"url":f"http://127.0.0.1:{port}","token":token,"pid":os.getpid()}
-    temporary = path.with_name(f"connection-{os.getpid()}.tmp")
-    fd = os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
-    with os.fdopen(fd,"w") as stream:
-        json.dump(value,stream)
-    os.replace(temporary,path)
-    try:
+    with publish_connection(path, value):
         yield path
-    finally:
-        try:
-            if json.loads(path.read_text()).get("token") == token:
-                path.unlink()
-        except (FileNotFoundError,ValueError):
-            pass

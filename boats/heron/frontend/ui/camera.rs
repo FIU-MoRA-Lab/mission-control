@@ -41,8 +41,12 @@ impl MissionControl {
                     self.command("configure_camera", json!({"enabled":false}));
                 }
                 if connected {
-                    let fps = self.state["camera"]["fps"].as_f64().unwrap_or(0.0);
-                    ui.small(format!("640 × 480 · {fps:.0} fps"));
+                    if self.is_surveyor() {
+                        ui.small("MJPEG stream");
+                    } else {
+                        let fps = self.state["camera"]["fps"].as_f64().unwrap_or(0.0);
+                        ui.small(format!("640 × 480 · {fps:.0} fps"));
+                    }
                 }
             });
         });

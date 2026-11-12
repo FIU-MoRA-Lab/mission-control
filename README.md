@@ -1,11 +1,14 @@
 # Mission Control
 
-Boat-specific code lives in [`boats/`](boats/README.md). Heron is implemented;
-SeaRobotics Surveyor integration is pending. Each app instance owns one boat.
+Boat-specific code lives in [`boats/`](boats/README.md). Heron and SeaRobotics
+Surveyor use the same native map, camera, controls, recordings and plot workspace,
+with boat-specific commands and data catalogs.
+Each app instance owns one boat.
 
 ```sh
 uv run mission-control --boat heron
 uv run mission-control --boat heron --demo
+uv run mission-control --boat surveyor
 ```
 
 The map renderer and basemap are shared. Heron owns its controls, fields, layouts,

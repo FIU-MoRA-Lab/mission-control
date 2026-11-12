@@ -148,7 +148,9 @@ impl MissionControl {
                     }
                 });
         });
-        if matches!(preset.as_str(), "controls" | "throttle" | "steering") {
+        if self.boat == "surveyor" {
+            ui.small("Surveyor fields retain their reported units. Thrust is a command percentage; mode telemetry is not a command acknowledgment.");
+        } else if matches!(preset.as_str(), "controls" | "throttle" | "steering") {
             ui.small("Overlay scale: PWM µs. Requested and MANUAL_CONTROL inputs use 1500 + value × 0.5. Servo 1/3 are output commands, not measured thrust; left/right assignment is unverified. Raw fields remain available below.");
         } else if preset == "thruster_feedback" {
             ui.small("Reported RPM indicates motor rotation when feedback is available. Current indicates electrical load; voltage indicates supply power. Battery current includes other equipment. Servo 1/3 are commands, not measured motion or thrust. Feedback charts appear only for available telemetry; ESC/RPM channel mapping must be verified.");

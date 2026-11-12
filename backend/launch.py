@@ -26,11 +26,21 @@ def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--boat', choices=('heron', 'surveyor'), default='heron')
     selection, args = parser.parse_known_args()
-    if selection.boat == 'surveyor':
-        parser.error('SeaRobotics Surveyor integration pending; use --boat heron.')
+    if not any(flag in args for flag in ('--help', '-h', '--list')):
+        if selection.boat == 'surveyor':
+            from boats.surveyor.backend.searobotics.network import ensure_gcs_ip
+        else:
+            from boats.heron.backend.mavlink.network import ensure_gcs_ip
+        if not ensure_gcs_ip():
+            print(f'{selection.boat.title()} network setup failed; Mission Control was not started.', file=sys.stderr)
+            raise SystemExit(1)
     if args[:1] == ['run']:
+        if selection.boat == 'surveyor':
+            parser.error('Surveyor experiments are not integrated yet; launch the app without run.')
         from boats.heron.backend.batch import main as run_batch
         raise SystemExit(run_batch(args[1:]))
+    if selection.boat == 'surveyor':
+        args = ['--boat', 'surveyor', *args]
     process = launch_viewer(args)
     try:
         raise SystemExit(process.wait())

@@ -1,12 +1,13 @@
 """Request equal forward input for a fixed duration, without heading feedback."""
 from functools import partial
-from boats.heron.experiments.motion_timed._common import STRAIGHT_S
+from boats.heron.experiments.motion_timed._common import total_seconds, STRAIGHT_S
 
 
-def straight(mc, thrust):
+def straight(mc, thrust, *, seconds=None):
+    total = total_seconds(mc, seconds, STRAIGHT_S)
     with mc.armed_manual():
         with mc.control() as control:
-            control.pulse(STRAIGHT_S, throttle=thrust, steering=0)
+            control.pulse(total, throttle=thrust, steering=0)
 
 
 EXPERIMENTS = {

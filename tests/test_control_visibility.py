@@ -19,6 +19,66 @@ from backend.mapping.tiles import RasterTiles
 
 
 class ControlVisibilityTests(unittest.TestCase):
+    def test_armed_joystick_continues_through_slow_ui_frames(self):
+        with patch("boats.heron.backend.mavlink.transport.SessionRecorder"):
+            controller = VehicleController()
+        runtime = ControllerRuntime(controller, Mock(), inputs=False)
+        controller.connected = controller.is_armed = True
+        controller.mode_str = "MANUAL"
+        runtime.command("manual_active", {"active": True})
+        # Keep HID and vehicle data fresh through 21 s of slower live rendering.
+        start = time.monotonic()
+        with patch("time.monotonic") as clock:
+            for sample in range(421):
+                now = start + sample * .05
+                clock.return_value = now
+                if sample % 7 == 0:
+                    runtime.state()
+                controller._last_vehicle_heartbeat = now
+                runtime._accept_gamepad_sample(600, -200, "GAMEPAD")
+                runtime.expire_inputs(now)
+                runtime.programmatic.tick()
+                self.assertTrue(runtime._manual_active)
+                self.assertEqual((runtime.session.manual.throttle, runtime.session.manual.yaw), (600, -200))
+
+    def test_input_expiry_reports_reason_and_requires_explicit_reenable(self):
+        for source, reason in [("ui", "UI state polling"),
+                               ("joystick", "Joystick samples"),
+                               ("vehicle", "Vehicle heartbeat")]:
+            with self.subTest(source=source), patch("boats.heron.backend.mavlink.transport.SessionRecorder"):
+                controller = VehicleController()
+                runtime = ControllerRuntime(controller, Mock(), inputs=False)
+                controller.connected = controller.is_armed = True
+                controller.mode_str = "MANUAL"
+                now = time.monotonic()
+                runtime._last_ui = now - 1 if source == "ui" else now
+                runtime._last_gamepad = now - 1 if source == "joystick" else now
+                controller._last_vehicle_heartbeat = now - 4 if source == "vehicle" else now
+                runtime.command("manual_active", {"active": True})
+                runtime.session.manual.set_axes(600, -200, "GAMEPAD")
+                runtime.expire_inputs(now)
+                self.assertFalse(runtime._manual_active)
+                self.assertEqual((runtime.session.manual.throttle, runtime.session.manual.yaw), (0, 0))
+                self.assertIn(reason, controller.last_status_msg)
+                # Expiry must not replenish neutral output on every idle tick.
+                runtime.session.manual.neutral_ticks = 0
+                runtime.expire_inputs(now)
+                self.assertEqual(runtime.session.manual.neutral_ticks, 0)
+                runtime._accept_gamepad_sample(600, -200, "GAMEPAD")
+                self.assertFalse(runtime._manual_active)
+                self.assertEqual(runtime.session.manual.throttle, 0)
+
+    def test_frontend_pause_reason_is_visible_in_vehicle_status(self):
+        with patch("boats.heron.backend.mavlink.transport.SessionRecorder"):
+            controller = VehicleController()
+        runtime = ControllerRuntime(controller, Mock(), inputs=False)
+        controller.mode_str = "MANUAL"
+        runtime.command("manual_active", {"active": True})
+        runtime.command("manual_active", {"active": False,
+                        "reason": "Control window stopped responding for 750 ms"})
+        self.assertIn("Control window stopped responding for 750 ms", controller.last_status_msg)
+        self.assertTrue(controller.status_is_error)
+
     def test_idle_sdk_tick_preserves_joystick_output_and_neutral_ticks(self):
         with patch("boats.heron.backend.mavlink.transport.SessionRecorder"):
             controller = VehicleController()

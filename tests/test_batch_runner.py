@@ -184,7 +184,7 @@ class BatchProcessTests(unittest.TestCase):
                 with mc.control(start=Waypoint(25.7581,-80.37365)) as control:
                     control.hold(.1,throttle=0,steering=0)
 
-    def run_batch(self, temp, files):
+    def run_batch(self, temp, files, extra_args=()):
         root = Path(temp)
         scripts = root/'scripts'
         scripts.mkdir()
@@ -192,10 +192,26 @@ class BatchProcessTests(unittest.TestCase):
         data = root/'data'
         env = dict(os.environ,MISSION_CONTROL_DATA_DIR=str(data),MISSION_CONTROL_CACHE_DIR=str(root/'cache'))
         process = subprocess.run([sys.executable,'-m','boats.heron.backend.batch',str(scripts),
-                                  '--output-dir',str(root/'batches'),'--startup-timeout','15'],
+                                  '--output-dir',str(root/'batches'),'--startup-timeout','15', *extra_args],
                                  cwd=ROOT,env=env,capture_output=True,text=True,timeout=45)
         directory = next((root/'batches').iterdir())
         return process,directory,json.loads((directory/'results.json').read_text())
+
+    def test_seconds_reaches_experiment_and_recording_metadata(self):
+        source = '''from boats.heron.backend.sdk import Waypoint
+
+def run(mc, *, seconds=None):
+    assert seconds == 0.2
+    with mc.control(start=Waypoint(25.7581,-80.37365)) as control:
+        control.pulse(seconds, throttle=.2, steering=0)
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            process, directory, summary = self.run_batch(tmp, {'case.py': source}, ['--seconds', '0.2'])
+            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+            result = summary['results'][0]
+            self.assertEqual(result['seconds'], .2)
+            manifest = json.loads((Path(result['directory'])/'manifest.json').read_text())
+            self.assertEqual(manifest['metadata']['seconds'], .2)
 
     def test_one_backend_runs_files_sequentially_and_records_each_separately(self):
         path_run = '''from boats.heron.backend.sdk import Waypoint, Plan, Leg, ConstantThrottle

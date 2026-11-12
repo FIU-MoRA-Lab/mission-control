@@ -5,12 +5,16 @@ SDK, experiments, telemetry fields, recording adapters, and visualization defaul
 There is no shared vehicle-control interface to maintain across boats.
 
 - [`heron/`](heron/README.md): implemented Heron integration.
-- [`surveyor/`](surveyor/README.md): SeaRobotics Surveyor integration pending.
+- [`surveyor/`](surveyor/README.md): Surveyor connections, controller/runtime,
+  event/media logging, standalone API/SDK, route missions, and sensor collection implemented;
+  common native map/camera/control/recording workspace, boat-specific plot fields,
+  joystick input and replay implemented. Experiment batch integration remains pending.
 
 One app instance owns one boat and one backend. Backend HTTP ports and viewer
-receiver ports are allocated independently. Future simultaneous Heron/Surveyor
-connections will use two windows, with no boat switching inside a window. Connection
-autodetection and automatic window creation are pending the Surveyor protocol.
+receiver ports are allocated independently. Launch Heron and Surveyor separately
+for two independent windows, with no boat switching inside a window. Both use the
+same saved Ethernet adapter with different IP settings; simultaneous hardware
+connections require suitable separate network configuration/adapters.
 
 Shared map rendering, basemap assets, geographic projection and tile handling live
 outside these folders. Each boat owns its missions, locations, safety configuration,

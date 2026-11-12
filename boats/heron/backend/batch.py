@@ -1,12 +1,14 @@
 """Sequential Python runner. Own process lifetime, not experiment-specific behavior."""
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import selectors
@@ -27,6 +29,23 @@ class Entry:
     name: str
     path: Path
     function: object
+    seconds: float | None = None
+
+
+def with_seconds(entries, seconds):
+    """Bind an explicit duration only to experiments that accept it."""
+    if seconds is None:
+        return entries
+    if not math.isfinite(seconds) or not 0 < seconds <= 3600:
+        raise ValueError("--seconds must be positive and at most 3600")
+    configured = []
+    for entry in entries:
+        try:
+            inspect.signature(entry.function).bind(None, seconds=seconds)
+        except TypeError:
+            raise ValueError(f"{entry.name} does not support --seconds") from None
+        configured.append(replace(entry, function=partial(entry.function, seconds=seconds), seconds=seconds))
+    return configured
 
 
 def discover(paths):
@@ -170,6 +189,8 @@ def execute(entries, mc, directory):
             source = entry.path.read_bytes()
             metadata = {"source":str(entry.path),"sha256":hashlib.sha256(source).hexdigest(),"batch_directory":str(directory)}
             result = {"name":entry.name,"source":str(entry.path),"status":"running"}
+            if entry.seconds is not None:
+                metadata["seconds"] = result["seconds"] = entry.seconds
             summary["results"].append(result)
             started = time.monotonic()
             try:
@@ -263,6 +284,7 @@ def main(argv=None):
     parser.add_argument("--endpoint-file",type=Path,help="Connection descriptor for --attach (default: SDK discovery)")
     parser.add_argument("--no-gps",action="store_true",help="LIVE MOTOR TEST ONLY: disable geographic checks and all waypoint/AUTO navigation")
     parser.add_argument("--only",action="append",help="Run only this named case; repeat to select multiple cases")
+    parser.add_argument("--seconds",type=float,help="Total timed input duration per case (supported experiments only; excludes setup/cleanup)")
     parser.add_argument("--list",action="store_true",help="List discovered functions without starting a backend")
     parser.add_argument("--output-dir",type=Path,help="Root for batch directories (default: <logs>/batches/)")
     parser.add_argument("--mission-file",help="Initial waypoint file; useful for map-derived routes")
@@ -279,6 +301,9 @@ def main(argv=None):
             missing = set(args.only)-{entry.name for entry in entries}
             if missing: raise ValueError("Unknown case(s): "+", ".join(sorted(missing)))
             entries = [entry for entry in entries if entry.name in args.only]
+        entries = with_seconds(entries, args.seconds)
+        if args.no_gps and args.seconds is not None and args.seconds >= 60:
+            raise ValueError("--seconds must be less than 60 in no-GPS mode; allow time for control overhead")
         if args.list:
             for entry in entries: print(f"{entry.name}\t{entry.path}")
             return 0

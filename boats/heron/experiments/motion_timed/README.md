@@ -24,6 +24,27 @@ For live no-GPS execution, that backend must already have no-GPS testing enabled
 Run this folder specifically; running `boats/heron/experiments/` recursively also includes
 the original GPS suite and lab thruster tests.
 
+Pass `--seconds` to set the total input time **per case**, excluding arming,
+disarming and control/communication overhead. For an already running UI:
+
+```bash
+# Ramp: 5 seconds up, 5 seconds down.
+uv run mission-control --boat heron run boats/heron/experiments/motion_timed/01_acceleration.py --attach --mode live --seconds 10
+
+# One straight case: constant 25% throttle for 10 seconds.
+uv run mission-control --boat heron run boats/heron/experiments/motion_timed/02_straight_runs.py --attach --mode live --only timed-straight-25 --seconds 10
+
+# Zigzag: four 2.5-second legs.
+uv run mission-control --boat heron run boats/heron/experiments/motion_timed/04_zigzag.py --attach --mode live --seconds 10
+```
+
+Turns and spin hold their input for the specified duration. Without `--only`,
+straight runs execute all four throttle cases and turns execute all three steering
+cases, each with its own `--seconds` duration. Omitting `--seconds` preserves the
+defaults below. The override is saved in recording metadata and `results.json`.
+Durations must be finite, positive and at most 3600 seconds. In no-GPS mode they
+must be less than 60 seconds; leave margin for overhead within the control scope.
+
 | File | Cases | Default input and duration |
 |---|---|---|
 | `01_acceleration.py` | One | 0→100% throttle over 10 s, then 100→0% over 10 s; zero steering |
@@ -32,7 +53,7 @@ the original GPS suite and lab thruster tests.
 | `04_zigzag.py` | One | 30% throttle, alternating −25%, +25%, −25%, +25% steering; 10 s per leg (40 s total) |
 | `05_spin.py` | One | Zero throttle, 50% clockwise steering; 10 s |
 
-Edit `_common.py` to adjust durations and input levels. Each timed segment is
+Edit `_common.py` to adjust default durations and input levels. Each timed segment is
 10 seconds by default; acceleration totals 20 seconds. Acceleration uses the
 SDK's smooth eased interpolation between time keyframes, rather than a linear
 distance ramp. It requests neutral at completion. Constant inputs use `pulse()`,

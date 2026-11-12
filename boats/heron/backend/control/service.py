@@ -108,6 +108,8 @@ class ControlService:
         if self.owner or self._neutral_until > time.monotonic():
             raise ValueError("Another controller owns the vehicle or is neutralizing")
         c = self.runtime.controller
+        if c.thruster_limits.busy:
+            raise ValueError("Wait for thruster limit confirmation before acquiring control")
         if c.emergency_stopped:
             raise ValueError("Kill switch is engaged; reset it in Mission Control before driving")
         if c.mission_started or c.is_starting_mission or c.is_uploading_mission or c.simulating_mission:
@@ -553,6 +555,7 @@ class ControlService:
         manifest = dict(id=run_id,name=name,directory=str(directory),recording=str(directory/"recording.mcap"),
                         rrd_recording=str(directory/"recording.rrd"),
                         status="recording",started_at=stamp(),ended_at=None,reason="",metadata=metadata,
+                        thruster_limits=self.runtime.controller.thruster_limits.state(),
                         area_revision=area.revision,testing_without_gps=self.no_gps,geofence_enabled=not self.no_gps,mode=self.owner["mode"] if self.owner else "observe",owner_pid=os.getpid())
         self.store.save(manifest)
         save_json(directory/"area.geojson",area.geojson)

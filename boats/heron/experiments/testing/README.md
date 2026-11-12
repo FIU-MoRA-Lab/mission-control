@@ -1,12 +1,15 @@
 # Isolated lab thruster test
 
-`01_thrusters.py` currently tests only the **right thruster at 99% for 20 seconds**.
+`01_thrusters.py` currently tests only the **right thruster at 99% for 60 seconds total**.
+This is two 30-second pulses with a disarm/restart gap, not one continuous run.
+If the first pulse fails or is cancelled, the second does not run.
 It uses `mc.test_thruster()` and Rover's `MAV_CMD_DO_MOTOR_TEST`, selecting the
 right motor directly (test order 4; left is 3). It does not encode a one-motor
 request as steering plus throttle.
 
 ```python
-mc.test_thruster("right", throttle_pct=99, duration_s=20)
+for _ in range(2):
+    mc.test_thruster("right", throttle_pct=99, duration_s=30)
 mc.test_thruster("left", throttle_pct=40, duration_s=20)
 ```
 

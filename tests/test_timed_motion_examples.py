@@ -3,9 +3,9 @@ from contextlib import contextmanager
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from boats.heron.backend.batch import discover
+from boats.heron.backend.batch import discover, with_seconds, main
 from boats.heron.backend.controller.runtime import ControllerRuntime
 from boats.heron.backend.controller.vehicle_control import VehicleController
 from boats.heron.paths import ROOT
@@ -40,6 +40,7 @@ class TimedMotionTests(unittest.TestCase):
         class Client:
             elapsed = 0
             segments = 0
+            testing_without_gps = True
 
             @contextmanager
             def armed_manual(self):
@@ -107,6 +108,52 @@ class TimedMotionTests(unittest.TestCase):
                 self.assertFalse(self.service.busy)
                 self.assertFalse(self.vehicle._confirmed_armed)
                 self.send.assert_called_with("manual_control", 1, 0, 0, 0, 0, 0)
+
+    def test_duration_override_runs_each_case_for_ten_seconds(self):
+        for entry in with_seconds(self.entries, 10):
+            with self.subTest(case=entry.name):
+                client = self.client()
+                entry.function(client)
+                self.assertEqual(client.elapsed, 10)
+                self.assertFalse(self.vehicle._confirmed_armed)
+                self.assertFalse(self.service.busy)
+
+    def test_ramp_halves_and_zigzag_legs_share_total_duration(self):
+        for entry in with_seconds(self.entries, 10):
+            client = MagicMock(testing_without_gps=False)
+            control = client.control.return_value.__enter__.return_value
+            entry.function(client)
+            if entry.name == "timed-acceleration":
+                frames = control.play.call_args.args[0]
+                self.assertEqual([at for at, _ in frames], [0, 5, 10])
+                self.assertEqual([target["throttle"] for _, target in frames], [0, 1, 0])
+            elif entry.name == "timed-zigzag":
+                self.assertEqual([c.args[0] for c in control.pulse.call_args_list], [2.5] * 4)
+                self.assertEqual([c.kwargs["steering"] for c in control.pulse.call_args_list], [-.25, .25, -.25, .25])
+            else:
+                self.assertEqual(control.pulse.call_args.args, (10,))
+
+    def test_invalid_durations_are_rejected_before_arming(self):
+        for entry in self.entries:
+            for seconds in (0, -1, float("nan"), float("inf"), 3601, 60):
+                with self.subTest(case=entry.name, seconds=seconds):
+                    client = MagicMock(testing_without_gps=True)
+                    with self.assertRaises(ValueError):
+                        entry.function(client, seconds=seconds)
+                    client.armed_manual.assert_not_called()
+
+    def test_cli_rejects_invalid_duration_before_connecting(self):
+        path = str(ROOT / "boats/heron/experiments/motion_timed")
+        for seconds in ("0", "-1", "nan", "inf", "3601"):
+            with patch("boats.heron.backend.batch.backend_session") as backend:
+                with self.assertRaises(SystemExit):
+                    main([path, "--seconds", seconds])
+                backend.assert_not_called()
+
+    def test_seconds_does_not_silently_apply_to_unsupported_experiments(self):
+        entries = discover([ROOT / "boats/heron/experiments/testing"])
+        with self.assertRaisesRegex(ValueError, "does not support --seconds"):
+            with_seconds(entries, 10)
 
 
 if __name__ == "__main__":

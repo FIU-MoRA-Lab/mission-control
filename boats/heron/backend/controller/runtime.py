@@ -77,7 +77,7 @@ class ControllerRuntime:
             self._last_gamepad = 0.0
             self._joystick_connected = False
             manual.zero(source="NO JOYSTICK")
-            self._manual_active = False
+            self._pause_manual("Joystick disconnected")
             self._log_joystick_sample(source, raw_axes, timestamp_ns)
             return
         self._last_gamepad = time.monotonic()
@@ -119,6 +119,12 @@ class ControllerRuntime:
         except Exception as exc:
             self.controller.recording_error = str(exc)
 
+    def _pause_manual(self, reason):
+        if self._manual_active:
+            self.controller.set_status_msg(f"[SAFETY] Joystick paused: {reason}", error=True)
+        self._manual_active = False
+        self.session.manual.zero()
+
     def expire_inputs(self, now=None):
         now = time.monotonic() if now is None else now
         m = self.session.manual
@@ -131,8 +137,11 @@ class ControllerRuntime:
         if ui_expired or axes_expired or heartbeat_expired or self.controller.mode_str != "MANUAL":
             if m.throttle or m.yaw:
                 m.zero()
-            if ui_expired or axes_expired or heartbeat_expired:
-                self._manual_active = False
+            if self._manual_active and (ui_expired or axes_expired or heartbeat_expired):
+                reason = ("UI state polling stopped for 750 ms" if ui_expired else
+                          "Joystick samples stopped for 400 ms" if axes_expired else
+                          "Vehicle heartbeat expired")
+                self._pause_manual(reason)
 
     def state(self, *, refresh_ui=True):
         with self._commands:
@@ -173,6 +182,7 @@ class ControllerRuntime:
                            "joystick_connected": time.monotonic() - self._last_gamepad <= 0.4},
                 "joystick": self.joystick_state(),
                 "control_output": c.last_manual_send,
+                "thruster_limits": c.thruster_limits.state(),
                 "health": {"heartbeat_age": (time.monotonic() - c._last_vehicle_heartbeat if c._last_vehicle_heartbeat is not None else None),
                            "recording_error": c.recording_error or ("; ".join(c.recorder.errors[-3:]) if isinstance(c.recorder.errors, list) else ""), "receive_errors": c.receive_errors,
                            "manual_stream_alive": self.streamer.is_alive()},
@@ -189,6 +199,16 @@ class ControllerRuntime:
             if self._closing:
                 raise ValueError("Ground station is shutting down")
             c, s = self.controller, self.session
+            if c.thruster_limits.busy and (action in {"arm", "manual", "upload", "start", "sdk"}
+                    or action == "manual_active" and data.get("active") is True):
+                if action != "sdk" or data.get("operation") not in {"cancel", "release", "record_end"}:
+                    raise ValueError("Wait for thruster limit confirmation before driving")
+            if action in {"thruster_limits_read", "thruster_limits_apply"}:
+                if self.programmatic.busy or self.programmatic.recording:
+                    raise ValueError("Finish the experiment before adjusting thruster limits")
+                c.thruster_limits.start(data if action == "thruster_limits_apply" else None)
+                self._pause_manual("Adjusting thruster limits")
+                return {"ok": True}
             if c.emergency_stopped and (action in {"arm", "manual", "upload", "start"} or
                     action == "manual_active" and data.get("active") is True):
                 raise ValueError("Kill switch is engaged; reset it before driving")
@@ -230,9 +250,10 @@ class ControllerRuntime:
             elif action == "manual_active":
                 if not isinstance(data.get("active"), bool):
                     raise ValueError("active must be a boolean")
-                self._manual_active = data["active"] and c.mode_str == "MANUAL"
-                if not self._manual_active:
-                    s.manual.zero()
+                if data["active"] and c.mode_str == "MANUAL":
+                    self._manual_active = True
+                else:
+                    self._pause_manual(data.get("reason") or "Joystick disabled by operator")
             elif action == "arm":
                 s.arm()
             elif action == "disarm":
@@ -322,6 +343,8 @@ class ControllerRuntime:
 
     def _close_resources(self):
         self._stop.set()
+        if self.controller.thruster_limits.worker:
+            self.controller.thruster_limits.worker.join(timeout=6)
         with self._commands:
             self.programmatic.end_recording("interrupted", "Backend shutting down")
         for worker in self.programmatic.auto_workers:

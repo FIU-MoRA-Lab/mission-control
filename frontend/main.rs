@@ -22,12 +22,13 @@ static ALLOCATOR: re_memory::AccountingAllocator<std::alloc::System> =
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = Vec::new();
     let mut recording = None;
+    let mut boat = "heron";
     let mut input = std::env::args().skip(1);
     while let Some(arg) = input.next() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Mission Control · native Rerun ground station\n\nUsage: mission-control [--boat heron] [--demo] [--connection MAVLINK_URL] [--mission-file PATH] [--fiu-root PATH] [--recording RECORDING_PATH]\n\nOne boat per app instance. SeaRobotics Surveyor integration is pending. --demo opens no vehicle socket. --recording opens an MCAP or RRD replay at startup."
+                    "Mission Control · native ground station\n\nUsage: mission-control [--boat heron|surveyor] [OPTIONS]\n\nShared: --recording PATH --fiu-root PATH\nHeron: --demo --connection MAVLINK_URL --mission-file PATH\nSurveyor: --host HOST --port PORT --log PATH --no-sensors\n\nOne boat per app instance, with the same map, camera, vehicle controls and recordings workspace. Boat protocols and plot fields remain independent."
                 );
                 return Ok(());
             }
@@ -35,12 +36,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 recording = Some(input.next().ok_or("--recording requires an MCAP path")?);
             }
             "--boat" => match input.next().as_deref() {
-                Some("heron") => {}
-                Some("surveyor") => {
-                    return Err(
-                        "SeaRobotics Surveyor integration pending; use --boat heron.".into(),
-                    );
-                }
+                Some("heron") => boat = "heron",
+                Some("surveyor") => boat = "surveyor",
                 _ => return Err("--boat requires heron or surveyor".into()),
             },
             "--demo" => args.push(arg),
@@ -48,10 +45,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let value = input.next().ok_or("Missing option value")?;
                 args.extend([arg, value]);
             }
+            "--host" | "--port" | "--log" => {
+                let value = input.next().ok_or("Missing option value")?;
+                args.extend([arg, value]);
+            }
+            "--no-sensors" => args.push(arg),
             _ => return Err(format!("Unknown option: {arg}. Use --help.").into()),
         }
     }
     re_log::setup_logging();
+    if boat == "heron"
+        && args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--host" | "--port" | "--log" | "--no-sensors"))
+    {
+        return Err("--host, --port, --log and --no-sensors require --boat surveyor.".into());
+    }
     let token = re_viewer::MainThreadToken::i_promise_i_am_on_the_main_thread();
     let telemetry = viewer::telemetry_receiver()?;
     let receiver = telemetry.messages;
@@ -77,6 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             worker_lease,
             worker_joystick,
             args,
+            boat,
         )
     });
     let mut options = re_viewer::native::eframe_options(None);
@@ -85,7 +95,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_app_id("mission-control")
         .with_inner_size([1540.0, 980.0]);
     let result = eframe::run_native(
-        "Mission Control · Heron",
+        if boat == "surveyor" {
+            "Mission Control · Surveyor"
+        } else {
+            "Mission Control · Heron"
+        },
         options,
         Box::new(move |cc| {
             let mut viewer = viewer::create(cc, token)?;
@@ -97,6 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui_lease,
                 live_joystick,
                 recording.is_some(),
+                boat,
             )))
         }),
     );

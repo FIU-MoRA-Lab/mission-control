@@ -8,5 +8,7 @@ pub(crate) mod map_controls;
 mod plots;
 #[path = "../../boats/heron/frontend/ui/recordings.rs"]
 mod recordings;
+#[path = "../../boats/surveyor/frontend/controls.rs"]
+mod surveyor_controls;
 #[path = "../../boats/heron/frontend/ui/vehicle.rs"]
 mod vehicle;

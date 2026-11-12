@@ -81,6 +81,8 @@ class VehicleController:
         self._mav_send_lock = self.transport.send_lock
         self.transport.bind_controller(self)
         self.thread = self.transport.thread
+        from .thruster_limits import ThrusterLimits
+        self.thruster_limits = ThrusterLimits(self)
 
     @property
     def master(self):
@@ -258,6 +260,9 @@ class VehicleController:
 
     def set_arm(self, arm: bool) -> bool:
         """Arm or Disarm vehicle motors."""
+        if arm and self.thruster_limits.busy:
+            self.set_status_msg("Wait for thruster limit confirmation before arming", error=True)
+            return False
         if not self.running or arm and self.emergency_stopped:
             return False
         if not self.master or not self.connected:

@@ -7,8 +7,9 @@ from boats.heron.visualization.presets import PRESETS, canonical_path
 import rerun as rr
 
 
-def blueprint(*, catalog=None, visible_fields=None, preset="fields"):
-    if preset not in PRESETS:
+def blueprint(*, catalog=None, visible_fields=None, preset="fields", presets=None):
+    presets = PRESETS if presets is None else presets
+    if preset not in presets:
         raise ValueError("Choose a chart preset")
     catalog = field_catalog({}) if catalog is None else catalog
     selected = set(default_fields(catalog) if visible_fields is None else visible_fields)
@@ -17,7 +18,7 @@ def blueprint(*, catalog=None, visible_fields=None, preset="fields"):
     map_contents.extend(f"{field['map_path']}/**" for field in enabled if field.get("map_path"))
     views = []
     grouped = set()
-    for title, paths in PRESETS[preset][1]:
+    for title, paths in presets[preset][1]:
         members = [field for field in enabled if canonical_path(field) in paths and field.get("data_type") not in {"bool", "state"}]
         if not members:
             continue

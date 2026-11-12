@@ -16,7 +16,7 @@ impl MissionControl {
                 ui.set_min_height(top_bar_style.height);
                 ui.add_space(top_bar_style.indent);
                 ui.heading("MISSION CONTROL");
-                ui.label("HERON");
+                ui.label(self.boat.to_uppercase());
                 if ui
                     .add_enabled(
                         self.ready,
@@ -85,17 +85,20 @@ impl MissionControl {
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ui.ctx(), |ui| {
                     ui.label(match action.as_str() {
+                        "reset_stop" if self.is_surveyor() => "Reset the software stop? Controls remain idle until explicitly enabled.",
                         "reset_stop" => "Reset the kill switch? Controls stay idle; enable joystick or start a new mission explicitly.",
                         "quit" => "Vehicle is armed. Are you sure you want to quit?",
                         "arm" => "Arm the vehicle?",
                         "disarm" => "Disarm the vehicle?",
+                        "surveyor_dac_off" => "Cut power to the DAC computer? Shut Windows down first. This command immediately cuts its power supply.",
                         _ => "Upload the route and start the mission?",
                     });
                     if action == "start" {
-                        ui.label(format!(
+                        if self.is_surveyor() { ui.label(format!("Mission thrust: {}%", self.state["mission_throttle_pct"])); }
+                        else { ui.label(format!(
                             "Target mission speed: {:.1} m/s",
                             self.state["mission_speed"].as_f64().unwrap_or(1.0)
-                        ));
+                        )); }
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() {
@@ -106,6 +109,8 @@ impl MissionControl {
                             self.confirm = None;
                             if action == "quit" {
                                 let _ = self.requests.send(Request::Shutdown(true));
+                            } else if action == "surveyor_dac_off" {
+                                self.command("ui_power", json!({"device":"dac","enabled":false}));
                             } else {
                                 self.command(&action, json!({}));
                             }

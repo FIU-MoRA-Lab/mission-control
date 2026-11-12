@@ -11,15 +11,17 @@ def make_server(backend, token):
         def log_message(self, *args):
             pass  # Tile query strings carry the session token: never log them.
 
-        def send(self, status, body, content_type="application/json"):
+        def send(self, status, body, content_type="application/json", headers=None):
             if not isinstance(body, bytes):
                 body = json.dumps(body, allow_nan=False).encode()
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store" if content_type == "application/json" else "private, max-age=86400")
+                self.send_header("Cache-Control", "private, max-age=86400" if self.path.startswith("/tiles/") and content_type != "application/json" else "no-store")
                 self.send_header("Access-Control-Allow-Origin", "*")
+                for name, value in (headers or {}).items():
+                    self.send_header(name, str(value))
                 self.end_headers()
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
@@ -44,6 +46,9 @@ def make_server(backend, token):
                     self.send(200, backend.state())
                 elif url.path == "/sdk/state":
                     self.send(200, backend.state(refresh_ui=False))
+                elif url.path.startswith("/sensors/") and hasattr(backend, "sensor_response"):
+                    body, content_type, headers = backend.sensor_response(url.path)
+                    self.send(200, body, content_type, headers)
                 elif tile:
                     parts = url.path.split("/")
                     if len(parts) != 6 or not parts[5].endswith(".png"):

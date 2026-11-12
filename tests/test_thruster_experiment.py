@@ -1,6 +1,6 @@
 """Cover the public timed thruster API, including validation and cleanup."""
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from boats.heron.backend.batch import discover
 from boats.heron.paths import ROOT
@@ -69,7 +69,11 @@ class ThrusterSdkTests(unittest.TestCase):
         entry, = discover([ROOT / "boats/heron/experiments/testing"])
         mc = MagicMock()
         entry.function(mc)
-        mc.test_thruster.assert_called_once_with("right", throttle_pct=99, duration_s=20)
+        mc.test_thruster.assert_has_calls([
+            call("right", throttle_pct=99, duration_s=30),
+            call("right", throttle_pct=99, duration_s=30),
+        ])
+        self.assertEqual(mc.test_thruster.call_count, 2)
         mc.run_thruster.assert_not_called()
         mc.armed_manual.assert_not_called()
 
@@ -79,7 +83,7 @@ class ThrusterSdkTests(unittest.TestCase):
         mc.test_thruster.side_effect = RuntimeError("motor test stopped")
         with self.assertRaisesRegex(RuntimeError, "motor test stopped"):
             entry.function(mc)
-        mc.test_thruster.assert_called_once_with("right", throttle_pct=99, duration_s=20)
+        mc.test_thruster.assert_called_once_with("right", throttle_pct=99, duration_s=30)
 
     def test_native_test_selects_one_motor_and_disarms_on_failure(self):
         self.mc.default_mode = "live"

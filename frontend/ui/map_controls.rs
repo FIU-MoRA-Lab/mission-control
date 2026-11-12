@@ -46,6 +46,13 @@ fn install_with(
         let Some((projector, response)) = map else {
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled(editable, egui::Checkbox::new(&mut edit, "Edit route"));
+                if state["boat"] == "surveyor" {
+                    ui.label("Mission thrust");
+                    let mut thrust=state["mission_throttle_pct"].as_i64().unwrap_or(20);
+                    if ui.add_enabled(editable,egui::DragValue::new(&mut thrust).range(1..=70).suffix(" %")).changed() {
+                        send("mission_throttle",json!({"percent":thrust}));
+                    }
+                } else {
                 ui.label("Mission speed");
                 let mut speed = state["mission_speed"].as_f64().unwrap_or(1.0);
                 if ui.add_enabled(editable, egui::DragValue::new(&mut speed)
@@ -54,6 +61,7 @@ fn install_with(
                     .changed()
                 {
                     send("mission_speed", json!({"meters_per_second":speed}));
+                }
                 }
                 for (label, action) in [("Load route", "load"), ("Save route", "save")] {
                     if ui
@@ -81,6 +89,15 @@ fn install_with(
                     }
                 }
                 ui.menu_button(format!("Route · {} points", points.len()), |ui| {
+                    if state["boat"] == "surveyor" {
+                        if ui.add_enabled(editable && flag("gps_ready"),egui::Button::new("Set recovery to current GPS")).clicked() {
+                            send("recovery_point",json!({"lat":state["lat"],"lon":state["lon"]}));
+                        }
+                        ui.small(format!("Recovery point: {}",state["recovery_point"]));
+                        if ui.add_enabled(editable,egui::Button::new("Use coordinates below as recovery")).clicked() {
+                            send("recovery_point",json!({"lat":lat,"lon":lon}));
+                        }
+                    }
                     ui.add_enabled_ui(editable, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Lat");
@@ -232,6 +249,12 @@ impl MissionControl {
 fn planning_snapshot(state: &Value) -> Value {
     let mut snapshot = serde_json::Map::new();
     for key in [
+        "boat",
+        "mission_throttle_pct",
+        "recovery_point",
+        "gps_ready",
+        "lat",
+        "lon",
         "armed",
         "started",
         "starting",

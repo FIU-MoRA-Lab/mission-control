@@ -3,11 +3,15 @@ use crate::bridge::{Event, LiveJoystick, Request, UiLease};
 use rerun::external::{eframe, egui, re_viewer};
 use serde_json::{Value, json};
 use std::{
+    future::Future,
+    pin::Pin,
     sync::mpsc,
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
 pub(crate) struct MissionControl {
+    pub(crate) boat: &'static str,
     pub(crate) viewer: re_viewer::App,
     pub(crate) requests: mpsc::Sender<Request>,
     pub(crate) events: mpsc::Receiver<Event>,
@@ -28,7 +32,15 @@ pub(crate) struct MissionControl {
     pub(crate) map_state: crate::ui::map_controls::MapState,
     pub(crate) map_actions: mpsc::Receiver<crate::ui::map_controls::MapAction>,
     pub(crate) recording_busy: bool,
+    file_dialog: Option<(
+        String,
+        Pin<Box<dyn Future<Output = Option<rfd::FileHandle>>>>,
+    )>,
     pub(crate) manual_requested_at: Option<Instant>,
+    pub(crate) surveyor_heading: i32,
+    pub(crate) surveyor_speed_knots: f64,
+    pub(crate) thruster_limit_draft: Option<[i64; 2]>,
+    pub(crate) thruster_limit_confirmed_at: Option<f64>,
     pub(crate) recording: Value,
     pub(crate) plot_source: String,
     pub(crate) live_preset: String,
@@ -51,9 +63,11 @@ impl MissionControl {
         ui_lease: UiLease,
         live_joystick: LiveJoystick,
         opening_recording: bool,
+        boat: &'static str,
     ) -> Self {
         let (map_state, map_actions) = crate::ui::map_controls::install();
         Self {
+            boat,
             viewer,
             requests: requests_tx,
             events: events_rx,
@@ -74,7 +88,12 @@ impl MissionControl {
             map_state,
             map_actions,
             recording_busy: opening_recording,
+            file_dialog: None,
             manual_requested_at: None,
+            surveyor_heading: 0,
+            surveyor_speed_knots: 0.0,
+            thruster_limit_draft: None,
+            thruster_limit_confirmed_at: None,
             recording: Value::Null,
             plot_source: "live".into(),
             live_preset: "controls".into(),
@@ -90,6 +109,9 @@ impl MissionControl {
             plot_catalog_retry_at: None,
         }
     }
+    pub(crate) fn is_surveyor(&self) -> bool {
+        self.boat == "surveyor"
+    }
     pub(crate) fn command(&mut self, action: &str, data: Value) {
         if self
             .requests
@@ -103,6 +125,10 @@ impl MissionControl {
         self.manual = false;
         self.command("manual_active", json!({"active":false}));
     }
+    fn pause_with_reason(&mut self, reason: &str) {
+        self.manual = false;
+        self.command("manual_active", json!({"active":false,"reason":reason}));
+    }
     pub(crate) fn flag(&self, name: &str) -> bool {
         self.state[name].as_bool().unwrap_or(false)
     }
@@ -110,26 +136,52 @@ impl MissionControl {
         self.state[name].as_f64().unwrap_or(0.0)
     }
     pub(crate) fn files(&mut self, action: &str) {
+        if self.file_dialog.is_some() {
+            return;
+        }
         self.pause();
-        let file = if action == "save" || action == "export_lake" {
-            rfd::FileDialog::new()
-                .add_filter("GeoJSON", &["geojson"])
-                .save_file()
-        } else if action == "load_mcap" || action == "load_recording" {
-            rfd::FileDialog::new()
-                .add_filter("Recordings", &["mcap", "rrd"])
-                .pick_file()
-        } else {
-            rfd::FileDialog::new()
-                .add_filter("Mission", &["geojson", "json", "csv"])
-                .pick_file()
+        // A blocking AppKit runModal inside an egui callback can crash when
+        // macOS tears down the file picker's Touch Bar observers. The async
+        // API uses a sheet and leaves the viewer's event loop running.
+        let dialog = rfd::AsyncFileDialog::new();
+        let future: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>>>> =
+            if action == "save" || action == "export_lake" {
+                Box::pin(dialog.add_filter("GeoJSON", &["geojson"]).save_file())
+            } else if action == "load_mcap" || action == "load_recording" {
+                Box::pin(
+                    dialog
+                        .add_filter("Recordings", &["mcap", "rrd", "jsonl"])
+                        .pick_file(),
+                )
+            } else {
+                Box::pin(
+                    dialog
+                        .add_filter("Mission", &["geojson", "json", "csv"])
+                        .pick_file(),
+                )
+            };
+        self.file_dialog = Some((action.to_owned(), future));
+    }
+
+    fn poll_file_dialog(&mut self, ctx: &egui::Context) {
+        let Some((_, future)) = self.file_dialog.as_mut() else {
+            return;
         };
-        if let Some(path) = file {
-            if action == "load_mcap" || action == "load_recording" {
-                self.recording_busy = true;
-                self.notice = "Opening recording…".into();
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Pending => ctx.request_repaint_after(Duration::from_millis(50)),
+            Poll::Ready(file) => {
+                let (action, _) = self.file_dialog.take().unwrap();
+                if let Some(file) = file {
+                    if action == "load_mcap" || action == "load_recording" {
+                        self.recording_busy = true;
+                        self.notice = "Opening recording…".into();
+                    }
+                    self.command(&action, json!({"path":file.path().to_string_lossy()}));
+                }
             }
-            self.command(action, json!({"path":path.to_string_lossy()}));
         }
     }
 }
@@ -139,6 +191,8 @@ impl eframe::App for MissionControl {
         self.viewer.save(storage);
     }
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.ui_lease.refresh();
+        self.poll_file_dialog(ctx);
         if stop_shortcut(ctx) {
             self.pause();
             self.command("stop", json!({}));
@@ -208,7 +262,7 @@ impl eframe::App for MissionControl {
                     }
                     self.state = value;
                     if self.manual
-                        && (self.state["mode"] != "MANUAL"
+                        && ((!self.is_surveyor() && self.state["mode"] != "MANUAL")
                             || self.state["manual"]["active"] != true)
                     {
                         // Allow the enable command to reach the backend before treating a snapshot as rejection.
@@ -261,9 +315,13 @@ impl eframe::App for MissionControl {
                 let _ = self.requests.send(Request::PrepareQuit);
             }
         }
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
-        if self.manual && (!focused || self.confirm.is_some()) {
-            self.pause();
+        let focus_lost = ctx.input(|i| i.viewport().focused == Some(false));
+        if self.manual && (focus_lost || self.confirm.is_some()) {
+            self.pause_with_reason(if focus_lost {
+                "Control window lost focus"
+            } else {
+                "Confirmation dialog opened"
+            });
         }
         ctx.request_repaint_after(Duration::from_millis(16));
     }

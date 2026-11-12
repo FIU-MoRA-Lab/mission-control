@@ -16,7 +16,9 @@ impl UiLease {
         *self.0.lock().unwrap() = Instant::now();
     }
     pub(crate) fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(*self.0.lock().unwrap()) > Duration::from_millis(250)
+        // Match the backend UI lease. Rerun can spend more than 250 ms on a
+        // frame while live recordings update; that is not a lost operator.
+        now.saturating_duration_since(*self.0.lock().unwrap()) > Duration::from_millis(750)
     }
 }
 
@@ -28,10 +30,23 @@ mod tests {
         let lease = UiLease::new();
         let worker = lease.clone();
         let stamp = *lease.0.lock().unwrap();
-        assert!(!worker.expired(stamp + Duration::from_millis(249)));
-        assert!(worker.expired(stamp + Duration::from_millis(251)));
+        assert!(!worker.expired(stamp + Duration::from_millis(749)));
+        assert!(worker.expired(stamp + Duration::from_millis(751)));
         *lease.0.lock().unwrap() = stamp + Duration::from_secs(1);
         assert!(!worker.expired(stamp + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn slow_live_frames_keep_control_enabled_past_ten_seconds() {
+        let lease = UiLease::new();
+        let worker = lease.clone();
+        let start = *lease.0.lock().unwrap();
+        for frame in 1..=60 {
+            let now = start + Duration::from_millis(frame * 350);
+            assert!(!worker.expired(now));
+            *lease.0.lock().unwrap() = now;
+        }
+        assert!(worker.expired(start + Duration::from_secs(22)));
     }
 }
 

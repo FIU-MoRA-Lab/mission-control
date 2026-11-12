@@ -19,6 +19,7 @@ import platform
 import pathlib
 import shutil
 import subprocess
+from backend import network as host_network
 
 # ---------------------------------------------------------------------------
 # Frozen network constants
@@ -30,11 +31,20 @@ VEHICLE_IP    = "192.168.2.2"   # Heron companion computer (Raspberry Pi)
 ANTENNA_GND   = "192.168.2.11"  # MikroTik ground-side antenna
 MAVLINK_PORT  = 14550
 MAVLINK_CONN  = f"udpin:0.0.0.0:{MAVLINK_PORT}"  # Listen on all interfaces
+SAVED_ADAPTER_MAC = "00:e0:4c:68:0a:36"
 
 
 def _run(cmd: list, check: bool = False, capture: bool = True) -> subprocess.CompletedProcess:
     """Run a shell command and return the CompletedProcess result."""
     return subprocess.run(cmd, check=check, capture_output=capture, text=True)
+
+
+def _run_admin_macos(cmd):
+    return host_network.run_admin_macos(cmd, run=_run)
+
+
+def _saved_macos_adapter():
+    return host_network.saved_macos_adapter(SAVED_ADAPTER_MAC, run=_run)
 
 
 # ---------------------------------------------------------------------------
@@ -139,25 +149,19 @@ def _find_mikrotik_macos():
     # Probe each active Ethernet interface directly at layer 2. This works
     # before assigning an IP and avoids changing any interface until the
     # antenna has been uniquely identified.
-    try:
-        _run(["sudo", "-v"], check=True, capture=False)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print(f"[network_setup] ERROR: Could not authorize ARP discovery: {exc}")
-        return None, None
-
     matches = []
     for dev, service in candidates:
         try:
             # Homebrew's arping (ThomasHabets) uses lowercase -i for the
             # interface selector; Linux iputils arping uses uppercase -I.
-            probe = _run([
-                "sudo", "-n", arping,
+            probe = _run_admin_macos([
+                arping,
                 "-i", dev,
                 "-S", GCS_IP,
                 "-c", "3",
                 ANTENNA_GND,
             ])
-        except OSError as exc:
+        except (OSError, subprocess.CalledProcessError) as exc:
             print(f"[network_setup] ERROR: Could not run arping on {dev}: {exc}")
             continue
         if probe.returncode == 0:
@@ -251,8 +255,13 @@ def setup_linux(auto: bool = True) -> bool:
         return False
 
 
+def _macos_has_gcs_address(iface):
+    """Check the live address and subnet, rather than only saved preferences."""
+    return host_network.has_macos_address(iface, GCS_IP, GCS_NETMASK, run=_run)
 def setup_macos(auto: bool = True) -> bool:
-    iface, service = _find_mikrotik_macos()
+    iface, service = _saved_macos_adapter()
+    if not iface:
+        iface, service = _find_mikrotik_macos()
     if not iface:
         print(f"[network_setup] ERROR: No unique Ethernet interface received an ARP reply from {ANTENNA_GND}.")
         print("                Check the Ethernet link and antenna power, then try again.")
@@ -261,14 +270,14 @@ def setup_macos(auto: bool = True) -> bool:
 
     print(f"[network_setup] macOS: detected Ethernet → device={iface}, service='{service}'")
 
-    if _current_ip_macos(iface, service_name=service) == GCS_IP:
+    if _macos_has_gcs_address(iface):
         print(f"[network_setup] {iface} already has IP {GCS_IP}. Nothing to do.")
         return True
 
     if service:
-        cmd = ["sudo", "networksetup", "-setmanual", service, GCS_IP, GCS_NETMASK]
+        cmd = ["networksetup", "-setmanual", service, GCS_IP, GCS_NETMASK]
     else:
-        cmd = ["sudo", "ifconfig", iface, GCS_IP, "netmask", GCS_NETMASK, "up"]
+        cmd = ["ifconfig", iface, GCS_IP, "netmask", GCS_NETMASK, "up"]
 
     if not auto:
         print("[network_setup] Dry-run – would execute:")
@@ -276,7 +285,8 @@ def setup_macos(auto: bool = True) -> bool:
         return False
 
     try:
-        _run(cmd, check=True, capture=False)
+        print("[network_setup] Restoring Heron Ethernet settings; macOS may ask for an administrator password.", flush=True)
+        _run_admin_macos(cmd)
         print(f"[network_setup] Assigned {GCS_IP} to {iface} (service: '{service}').")
 
         # macOS restarts the interface after networksetup -setmanual, which takes
@@ -286,19 +296,16 @@ def setup_macos(auto: bool = True) -> bool:
         import time as _time
         deadline = _time.time() + 10.0
         while _time.time() < deadline:
-            result = _run(["ifconfig", iface])
-            for line in result.stdout.splitlines():
-                if GCS_IP in line:
-                    print(" ready.")
-                    return True
+            if _macos_has_gcs_address(iface):
+                print(" ready.")
+                return True
             print(".", end="", flush=True)
             _time.sleep(0.5)
         print(" timeout (interface may still be initialising).")
-        return True  # IP was assigned even if ifconfig hasn't caught up yet
+        return False
 
-    except subprocess.CalledProcessError as exc:
-        print(f"[network_setup] ERROR: {' '.join(exc.cmd)}")
-        print("                Try running with sudo, or set the IP manually.")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"[network_setup] ERROR: Could not authorize or apply Heron network settings: {exc}")
         return False
 
 

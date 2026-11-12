@@ -1,13 +1,12 @@
-"""Isolated right-thruster bench test at 99%, for 20 seconds.
+"""Isolated right-thruster bench test at 99%, for 60 seconds total.
 
-Uses Rover's individual motor-test command, avoiding steering/throttle mixing.
-Requires --mode live --no-gps. Each test starts and finishes disarmed.
+Uses two 30-second Rover motor tests, avoiding steering/throttle mixing.
+Requires --mode live --no-gps. Each test starts and finishes disarmed,
+so there is a disarm/restart gap between the two pulses.
 """
 
 
 def run(mc):
-    duration_s = 20
-    for percent in range(99, 101, 60):
-        for side in ["left", "right"]:
-            print(f"{side} thruster: {percent}% for {duration_s} seconds", flush=True)
-            mc.test_thruster(side, throttle_pct=percent, duration_s=duration_s)
+    for pulse in range(1, 3):
+        print(f"right thruster: 99% for 30 seconds (pulse {pulse}/2; 60 seconds total)", flush=True)
+        mc.test_thruster("right", throttle_pct=99, duration_s=30)
