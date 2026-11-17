@@ -86,6 +86,8 @@ def main(argv=None):
             print(json.dumps(dict(boat="surveyor", api_version=1, port=server.server_port,
                                   url=f"http://127.0.0.1:{server.server_port}", token=token,
                                   commands_enabled=args.allow_commands, log=str(recorder.output_path),
+                                  mcap=str(backend.recording.mcap_path) if backend.recording else None,
+                                  rrd=str(backend.recording.stream.path) if backend.recording else None,
                                   basemap=backend.basemap if args.workspace else None, demo=False)), flush=True)
             if args.workspace:
                 # Same independent, lossy latest-value display feed as Heron.

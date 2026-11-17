@@ -154,7 +154,11 @@ impl MissionControl {
             ui.label("Heading");
             ui.monospace(value("heading", 0, "°"));
             ui.separator();
-            let gps = live && if self.is_surveyor() { self.flag("gps_ready") } else { self.number("fix") >= 2.0 };
+            let gps = live && if self.is_surveyor() {
+                self.flag("gps_position_available")
+            } else {
+                self.number("fix") >= 2.0
+            };
             ui.colored_label(
                 if gps { GREEN } else { AMBER },
                 if gps { "GPS" } else { "GPS unavailable" },
@@ -172,7 +176,12 @@ impl MissionControl {
                 value("satellites", 0, "")
             ));
             ui.separator();
-            ui.small(format!("Battery {}", value("battery_v", 1, " V")));
+            if self.is_surveyor() {
+                ui.small(format!("Battery {}", value("battery_pct", 0, "%")))
+                    .on_hover_text("Estimated from NMEA charge remaining / (charge remaining + charge used).");
+            } else {
+                ui.small(format!("Battery {}", value("battery_v", 1, " V")));
+            }
         });
     }
 

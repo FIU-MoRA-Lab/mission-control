@@ -35,6 +35,19 @@ impl MissionControl {
                     self.confirm = Some("reset_stop".into());
                 }
             });
+            ui.horizontal(|ui| {
+                let status = self.state["recording_status"].as_str().unwrap_or("paused").to_owned();
+                if status != "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new("Record")).clicked() {
+                    self.command("recording_control", json!({"operation":"record"}));
+                }
+                if status == "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new("Pause")).clicked() {
+                    self.command("recording_control", json!({"operation":"pause"}));
+                }
+                if status != "saved" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new("Pause & Save")).clicked() {
+                    self.command("recording_control", json!({"operation":"save"}));
+                }
+                ui.label(match status.as_str() { "recording" => "Recording", "saved" => "Saved", _ => "Paused" });
+            });
             ui.separator();
             self.telemetry_strip(ui);
             self.execution_banner(ui);

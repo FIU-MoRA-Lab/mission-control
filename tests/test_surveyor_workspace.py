@@ -44,6 +44,19 @@ class SurveyorWorkspaceTests(unittest.TestCase):
         self.assertFalse(any("mavlink" in field["id"].lower() for field in state["field_catalog"]))
         self.assertTrue(state["session_directory"])
 
+    def test_battery_percentage_uses_fresh_nmea_charge_counters(self):
+        self.assertIsNone(self.backend.state()["battery_pct"])
+        self.controller.accept_sentence(frame("PSEAB,28.3,53358,0.9,22.2,4242"))
+        self.assertAlmostEqual(self.backend.state()["battery_pct"], 92.6354166667)
+        with patch.object(self.controller, "_clock", return_value=time.monotonic()+4):
+            self.assertIsNone(self.backend.state()["battery_pct"])
+        for remaining, used, expected in [(0, 57600, 0), (57600, 0, 100),
+                                         (0, 0, None), (-1, 10, None),
+                                         (10, -1, None), (10, "", None), ("", 10, None)]:
+            with self.subTest(remaining=remaining, used=used):
+                self.controller.accept_sentence(frame(f"PSEAB,28.3,{remaining},0.9,22.2,{used}"))
+                self.assertEqual(self.backend.state()["battery_pct"], expected)
+
     def test_native_thruster_control_owns_scope_and_pausing_requests_standby(self):
         self.backend.command("ui_thruster",dict(thrust=20,thrust_diff=-10))
         self.assertIn("PSEAC,T,0,20,-10,",self.transport.sent)

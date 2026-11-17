@@ -26,13 +26,19 @@ class SurveyorWorkspace(SurveyorBackend):
         super().__init__(controller, sensors=sensors)
         self.tiles = tiles
         self.geometry = LakeSafetyGeometry()
-        self.visualization = SurveyorVisualization(controller.recorder, tiles, url)
+        self.visualization = self.recording
+        self.visualization.tiles = tiles
+        self.visualization.url = url
+        self.visualization.basemap = tiles.metadata()
+        if url:
+            self.visualization.stream.attach(url)
         self.visualization.geometry(self.geometry.lake_geojson())
         self.basemap = self.visualization.basemap
         self._waypoints = []
         self._recovery = None
         self._throttle = 20
         self._ui_id = None
+        self._thruster_resume = None
         self._last_ui = 0.0
         self._manual_active = False
         self._auto_start = None
@@ -106,7 +112,7 @@ class SurveyorWorkspace(SurveyorBackend):
                             else:
                                 # Heron HID axes are normalized to +/-1000.
                                 # Convert to percent, then apply the reference
-                                # Surveyor's +/-70 cap independently per axis.
+                                # Keep each Surveyor axis within its full percentage range.
                                 self._ui_command("thruster", self.joystick_target(throttle,yaw), touch_ui=False)
                         else:
                             # UI polls alone may refresh only the UI's own capability.
@@ -150,35 +156,75 @@ class SurveyorWorkspace(SurveyorBackend):
 
     @staticmethod
     def joystick_target(throttle,difference):
-        return dict(thrust=int(max(-70,min(70,throttle/10))),
-                    thrust_diff=int(max(-70,min(70,difference/10))))
+        return dict(thrust=int(max(-100,min(100,throttle/10))),
+                    thrust_diff=int(max(-100,min(100,difference/10))))
 
     def state(self, refresh_ui=True):
         with self._lock:
             state = super().state()
             if refresh_ui: self._last_ui = time.monotonic()
             values = state["values"]
+            position_messages = [
+                message for kind, message in state["messages"].items()
+                if kind in {"GPGGA", "GNGGA", "GPGLL", "GNGLL", "VCGLL"}
+                and not message.get("stale")
+                and ((kind in {"GPGGA", "GNGGA"} and message["values"].get("gps_fix_quality"))
+                     or (kind in {"GPGLL", "GNGLL", "VCGLL"} and message["values"].get("gps_status") == "A"))
+                and all(isinstance(message["values"].get(key), (int, float))
+                        for key in ("latitude_deg", "longitude_deg"))
+            ]
+            position = max(position_messages, key=lambda message: message["received_ns"], default=None)
+            position_values = position["values"] if position else {}
             attitude = state["messages"].get("PSEAA", {})
+            battery = state["messages"].get("PSEAB", {})
+            battery_values = battery.get("values", {}) if not battery.get("stale", True) else {}
+            remaining = battery_values.get("charge_remaining")
+            used = battery_values.get("charge_used")
+            # Both charge counters use the same unit, so the ratio needs no
+            # capacity constant or conversion of the raw NMEA values.
+            battery_pct = (100 * remaining / (remaining + used)
+                           if remaining is not None and used is not None
+                           and remaining >= 0 and used >= 0 and remaining + used > 0 else None)
+            vtg = next((message for kind, message in state["messages"].items()
+                        if kind in {"GPVTG", "GNVTG"} and not message.get("stale")), {})
             mission = state.get("mission") or {}
             status = (self._workspace_error or state["recording_error"] or state["error"] or
                       ("Surveyor connected" if state["connected"] else "Waiting for Surveyor · reconnecting"))
             catalog = self.visualization.catalog()
             joystick = self.joystick_state()
             camera = dict(state["sensors"].get("camera", {}), source=self.sensors.endpoints.camera_url if self.sensors else "")
+            speed_kmh = values.get("speed_over_ground_kmh")
+            speed_knots = values.get("speed_over_ground_knots")
+            speed_mps = (speed_kmh / 3.6 if speed_kmh is not None else
+                         speed_knots * 0.514444 if speed_knots is not None else None)
+            if not state["gps_ready"] or vtg.get("values", {}).get("gps_mode") == "N":
+                speed_mps = None
             public = dict(state, mode=values.get("control_mode") if state["status_fresh"] else "UNKNOWN", arming_supported=False,
                 armed=False, emergency_stopped=state["stop_latched"],
-                lat=values.get("latitude_deg") if state["gps_ready"] else None,
-                lon=values.get("longitude_deg") if state["gps_ready"] else None,
-                fix=values.get("gps_fix_quality") if state["gps_ready"] else None,
+                gps_position_available=position is not None,
+                lat=position_values.get("latitude_deg"),
+                lon=position_values.get("longitude_deg"),
+                fix=position_values.get("gps_fix_quality", 1 if position else None),
                 heading=values.get("heading_magnetic_deg") if not attitude.get("stale", True) else None,
-                speed=None, battery_v=None, satellites=None, simulating=False, demo=False,
+                speed=speed_mps, battery_v=None, battery_pct=battery_pct,
+                satellites=position_values.get("satellites_in_use"),
+                simulating=False, demo=False,
                 status=status, status_error=bool(self._workspace_error or state["error"] or state["recording_error"]),
                 manual=dict(active=self._manual_active, throttle=self._sample[0] if self._manual_active else 0,
                             yaw=self._sample[1] if self._manual_active else 0, source="GAMEPAD" if self._manual_active else "IDLE"),
                 joystick=joystick, camera=camera,
                 health=dict(heartbeat_age=state["telemetry_age_s"], receive_errors=state["invalid_messages"], recording_error=state["recording_error"]),
                 logs=[status], vehicle_confirmed=dict(mode=values.get("control_mode")),
-                waypoints=list(self._waypoints), recovery_point=self._recovery, mission_throttle_pct=self._throttle,
+                # Show routes submitted through either the native map or SDK.
+                # Keep the uploaded mission visible even when the map's local
+                # editable route has not been populated from the SDK request.
+                waypoints=(mission.get("route", {}).get("waypoints") and
+                           [dict(lat=p["latitude"], lon=p["longitude"])
+                            for p in mission["route"]["waypoints"]] or list(self._waypoints)),
+                recovery_point=(dict(lat=mission["route"]["recovery_point"]["latitude"],
+                                     lon=mission["route"]["recovery_point"]["longitude"])
+                                if mission.get("route") else self._recovery),
+                mission_throttle_pct=mission.get("route", {}).get("throttle_pct", self._throttle),
                 started=mission.get("status") in {"starting","running"}, starting=mission.get("status")=="starting",
                 uploading=mission.get("status")=="uploading", close_available=len(self._waypoints)>2,
                 clear_available=bool(self._waypoints), padding_enabled=False,
@@ -186,6 +232,7 @@ class SurveyorWorkspace(SurveyorBackend):
                 session_directory=str(Path(self.controller.recorder.output_path).parent),
                 live_recording=str(self.visualization.stream.path), live_recording_id=self.visualization.stream.disk.get_recording_id(),
                 recording_active=str(self.visualization.stream.active_path),
+                recording_status="saved" if self.controller.recorder._closed else ("recording" if self.controller.recorder.recording else "paused"),
                 field_catalog=catalog, chart_presets=chart_presets(catalog))
             owner=state.get("control")
             execution=None
@@ -202,15 +249,46 @@ class SurveyorWorkspace(SurveyorBackend):
             raise RuntimeError("Stop the active mission before editing the route")
 
     def command(self, action, data):
+        if action == "recording_control":
+            operation=data.get("operation")
+            recorder=self.controller.recorder
+            if operation=="record":
+                if recorder._closed:
+                    from ..recording import SurveyorRecorder
+                    recorder=SurveyorRecorder()
+                    recorder.open()
+                    visualization=SurveyorVisualization(recorder,self.tiles,self.visualization.url)
+                    visualization.geometry(self.geometry.lake_geojson())
+                    self.controller.recorder=recorder
+                    if self.sensors: self.sensors.recorder=recorder
+                    self.recording=self.visualization=visualization
+                recorder.set_recording(True)
+            elif operation=="pause": recorder.set_recording(False)
+            elif operation=="save":
+                recorder.set_recording(False)
+                self.visualization.close()
+                recorder.close()
+            else: raise ValueError("Choose record, pause, or save")
+            return {"recording_status":"saved" if recorder._closed else ("recording" if recorder.recording else "paused")}
         if action == "ui_power":
             with self._lock:
                 self._workspace_error = None
                 if data.get("device") == "thrusters" and data.get("enabled") is False:
+                    state = self.controller.snapshot()
+                    self._thruster_resume = (self._supported_thruster_resume(state.get("values", {}))
+                                             if state.get("status_fresh") else None)
                     # Global disable is available even when another client owns control.
                     self._manual_active = False
                     self._auto_start = None
                     self._ui_id = None
                     return super().command("power", data)
+                if data.get("device") == "thrusters" and data.get("enabled") is True:
+                    result = self._ui_command("power", data)
+                    resume = self._thruster_resume
+                    self._thruster_resume = None
+                    if resume is not None:
+                        self._restore_thruster_mode(resume)
+                    return result
                 return self._ui_command("power", data)
         if action == "manual_active":
             if data.get("active") is not False: raise ValueError("Enable joystick explicitly")
@@ -226,7 +304,17 @@ class SurveyorWorkspace(SurveyorBackend):
                 if action == "manual":
                     if not self.joystick_state()["connected"]: raise ValueError("Connect a joystick first")
                     with self._input_lock:
-                        if any(abs(axis)>80 for axis in self._sample[:2]): raise ValueError("Center the joystick before enabling")
+                        # Calibrated command values can retain a small offset
+                        # even when the physical stick is inside its neutral
+                        # deadzone. Use the raw normalized positions for the
+                        # arming check when available; otherwise retain the
+                        # command-axis check for test/legacy input providers.
+                        positions = self._sample[3] if len(self._sample) > 3 else {}
+                        if "left_y" in positions and "right_x" in positions:
+                            off_center = any(abs(positions[axis]) > 0.12 for axis in ("left_y", "right_x"))
+                        else:
+                            off_center = any(abs(axis) > 80 for axis in self._sample[:2])
+                        if off_center: raise ValueError("Center the joystick before enabling")
                     result = self._ui_command("thruster", {"thrust":0,"thrust_diff":0})
                     self._manual_active=True; return result
                 self._manual_active=False
@@ -261,18 +349,19 @@ class SurveyorWorkspace(SurveyorBackend):
                     if self._waypoints: self._waypoints.append(dict(self._waypoints[0]))
                 elif action=="mission_throttle":
                     from ..searobotics.commands import integer
-                    self._throttle=integer(data.get("percent"),1,70,"mission thrust")
+                    self._throttle=integer(data.get("percent"),1,100,"mission thrust")
                 elif action=="save": Path(file_path(data)).write_text(json.dumps(dict(boat="surveyor",waypoints=self._waypoints,recovery_point=self._recovery,throttle_pct=self._throttle),indent=2))
                 elif action=="load":
-                    plan=json.loads(Path(file_path(data)).read_text())
-                    points=plan.get("waypoints")
-                    if not isinstance(points,list) or not 1<=len(points)<=256: raise ValueError("Choose a Surveyor route")
-                    parsed=[dict(zip(("lat","lon"),coordinates(p))) for p in points]
-                    recovery=plan.get("recovery_point")
-                    if recovery is not None: recovery=dict(zip(("lat","lon"),coordinates(recovery)))
-                    from ..searobotics.commands import integer
-                    throttle=integer(plan.get("throttle_pct",20),1,70,"mission thrust")
-                    self._waypoints,self._recovery,self._throttle=parsed,recovery,throttle
+                    route=Route.from_file(file_path(data), recovery_point=self._recovery,
+                                          throttle_pct=self._throttle, allow_missing_recovery=True)
+                    if isinstance(route, Route):
+                        points,recovery,throttle=route.waypoints,route.recovery_point,route.throttle_pct
+                    else:
+                        points,recovery,throttle=route
+                    self._waypoints=[dict(lat=p.latitude,lon=p.longitude) for p in points]
+                    self._recovery=(dict(lat=recovery.latitude,lon=recovery.longitude)
+                                    if recovery else None)
+                    self._throttle=throttle
                 elif action=="export_lake": Path(file_path(data)).write_text(json.dumps(self.geometry.lake_geojson()))
                 return {"ok":True}
         if action=="configure_camera":
@@ -304,8 +393,35 @@ class SurveyorWorkspace(SurveyorBackend):
         if action in {"stop","reset_stop"}:
             with self._lock:
                 self._ui_id=None; self._manual_active=False; self._auto_start=None
+                self._thruster_resume=None
                 return super().command(action,data)
         return super().command(action,data)
+
+    @staticmethod
+    def _supported_thruster_resume(values):
+        """Capture only supported direct/closed-loop modes, never autonomous modes."""
+        code = values.get("control_mode_code")
+        if code == "T":
+            return ("thruster", {})
+        degrees = values.get("command_heading_magnetic_deg")
+        if code == "C":
+            thrust = values.get("command_thrust_pct")
+            if thrust is not None and degrees is not None and 0 <= thrust <= 100 and 0 <= degrees <= 360:
+                return ("heading", {"thrust": int(round(thrust)), "degrees": int(round(degrees))})
+        if code == "G":
+            speed = values.get("command_speed_knots")
+            if speed is not None and degrees is not None and 0 <= speed <= 7.5 and 0 <= degrees <= 360:
+                return ("speed", {"speed_knots": speed, "degrees": int(round(degrees))})
+        return None
+
+    def _restore_thruster_mode(self, resume):
+        mode, data = resume
+        if mode == "thruster":
+            self._ui_command("thruster", {"thrust": 0, "thrust_diff": 0})
+        elif mode == "heading":
+            self._ui_command("heading", data)
+        elif mode == "speed" and self.controller.snapshot().get("gps_ready"):
+            self._ui_command("speed", data)
 
     def _index(self,data):
         index=data.get("index")

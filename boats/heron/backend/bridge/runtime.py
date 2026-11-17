@@ -9,6 +9,7 @@ import rerun as rr
 import numpy as np
 from boats.heron.backend.camera import CameraFeed, placeholder
 from boats.heron.backend.controller.runtime import ControllerRuntime
+from boats.heron.backend.logger.session_recorder import SessionRecorder
 from backend.bridge.validation import file_path, number
 from boats.heron.backend.recordings.mcap_reader import load_recording
 from boats.heron.visualization.live import RerunTelemetry
@@ -84,6 +85,8 @@ class MissionBackend(ControllerRuntime):
         with self._telemetry_lock:
             if self._telemetry_closed:
                 return
+            if not self.controller.recorder.recording:
+                return
             stream = self.telemetry.stream
             stream.reset_time()
             stream.set_time("mission", duration=max(0, time.monotonic() - self._started_at))
@@ -98,7 +101,7 @@ class MissionBackend(ControllerRuntime):
         # Keep UI placeholders out of per-run perception imagery.
         self._camera_frame(placeholder(message), time.time_ns(), record_run=False)
         with self._telemetry_lock:
-            if not self._telemetry_closed:
+            if not self._telemetry_closed and self.controller.recorder.recording:
                 self.telemetry.stream.log("events/camera", rr.TextLog(message))
 
     def _log_loop(self):
@@ -107,7 +110,8 @@ class MissionBackend(ControllerRuntime):
                 # Recording needs controller values, not the UI schema/catalog.
                 snapshot = super().state(refresh_ui=False)
                 with self._telemetry_lock:
-                    self.telemetry.state(snapshot, time.monotonic()-self._started_at)
+                    if self.controller.recorder.recording:
+                        self.telemetry.state(snapshot, time.monotonic()-self._started_at)
             except Exception as exc:
                 print(f"Rerun telemetry: {exc}", file=sys.stderr)
 
@@ -119,9 +123,39 @@ class MissionBackend(ControllerRuntime):
                 self._cached_catalog = field_catalog(topics, types=self._field_types) + diagnostic_catalog()
                 self._catalog_signature = signature
             catalog = self._cached_catalog
-        return super().state(refresh_ui=refresh_ui) | {"viewer_attached": self.rerun_url is not None, "demo": self.demo, "camera": self.camera.state(), "live_recording": str(self.live_recording), "live_recording_id": self.telemetry.stream.disk.get_recording_id(), "recording_active": str(self.telemetry.stream.active_path), "session_directory": str(self.live_recording.parent), "sensor_topics": topics, "field_catalog": catalog, "chart_presets": chart_presets(catalog)}
+        return super().state(refresh_ui=refresh_ui) | {"viewer_attached": self.rerun_url is not None, "demo": self.demo, "camera": self.camera.state(), "live_recording": str(self.live_recording), "live_recording_id": self.telemetry.stream.disk.get_recording_id(), "recording_active": str(self.telemetry.stream.active_path), "recording_status": "recording" if self.controller.recorder.recording else ("saved" if self.controller.recorder._closed else "paused"), "session_directory": str(self.live_recording.parent), "sensor_topics": topics, "field_catalog": catalog, "chart_presets": chart_presets(catalog)}
 
     def command(self, action, data):
+        if action == "recording_control":
+            operation = data.get("operation")
+            recorder = self.controller.recorder
+            if operation == "record":
+                if recorder._closed:
+                    recorder = SessionRecorder(session_label="live")
+                    self.telemetry.stream.detach()
+                    stream = ViewerStream(recorder.rrd_path, self.rerun_url, disk_writer=recorder.writers["rrd"])
+                    with self._telemetry_lock:
+                        self.telemetry = RerunTelemetry(stream, self.basemap)
+                        self.telemetry.geometry(self.geometry.lake_geojson())
+                        self.live_recording = Path(recorder.rrd_path)
+                        self._started_at = time.monotonic()
+                        self._started_wall_at = time.time()
+                        recorder.subscribe(self._observe_record)
+                    recorder.open()
+                    self.controller.transport.recorder = recorder
+                    self.controller.transport.capture.recorder = recorder
+                    recorder.set_recording(True)
+                else:
+                    recorder.set_recording(True)
+            elif operation == "pause":
+                recorder.set_recording(False)
+            elif operation == "save":
+                recorder.set_recording(False)
+                recorder.close()
+                self.telemetry.stream.detach()
+            else:
+                raise ValueError("Choose record, pause, or save")
+            return {"recording_status": "saved" if recorder._closed else ("recording" if recorder.recording else "paused")}
         if action == "attach_viewer":
             from urllib.parse import urlparse
             url = data.get("url", "")

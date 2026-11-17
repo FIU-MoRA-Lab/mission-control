@@ -63,12 +63,12 @@ def integer(value, low, high, name):
 
 
 def thruster_body(thrust, thrust_diff):
-    thrust = integer(thrust, -70, 70, "thrust")
-    difference = integer(thrust_diff, -70, 70, "thrust_diff")
+    thrust = integer(thrust, -100, 100, "thrust")
+    difference = integer(thrust_diff, -100, 100, "thrust_diff")
     return f"PSEAC,T,0,{thrust},{difference},"
 
 
 def heading_body(thrust, degrees):
-    thrust = integer(thrust, 0, 70, "thrust")
+    thrust = integer(thrust, 0, 100, "thrust")
     heading = integer(degrees, 0, 360, "degrees")
     return f"PSEAC,C,{heading},{thrust},,"

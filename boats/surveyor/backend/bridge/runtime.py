@@ -6,10 +6,13 @@ standby. Expired or replaced clients cannot renew, command, or stop a new owner.
 from collections import OrderedDict
 import hashlib
 import hmac
+import json
 import secrets
 import threading
 import time
 import uuid
+
+from backend.paths import log_directory
 
 from ..controller import ControllerRuntime, SurveyorController
 from ..controller.missions import MissionSession, Route
@@ -24,8 +27,15 @@ class SurveyorBackend:
         self._owner = None
         self._ended = OrderedDict()
         self._closing = False
+        self._recording_batch = None
         self.missions = MissionSession(self.controller, clock=clock)
         self.runtime = ControllerRuntime(self.controller, record=record, on_tick=self._tick)
+        self.recording = None
+        if self.controller.recorder is not None:
+            # Keep all durable Surveyor formats available in standalone and
+            # workspace runs; the native viewer can attach to this adapter.
+            from ..visualization import SurveyorVisualization
+            self.recording = SurveyorVisualization(self.controller.recorder)
         self.sensors = sensors
         if self.sensors is not None:
             self.sensors.recorder = self.controller.recorder
@@ -89,7 +99,7 @@ class SurveyorBackend:
             if reason:
                 mission_active = self._revoke(reason)
                 if state["connected"] and (state["control_lease_remaining_s"] is not None or mission_active):
-                    self.controller.stop()
+                    self.controller.stop(reason=f"control_lost:{reason}")
 
     def state(self, refresh_ui=False):
         # refresh_ui is accepted for the shared HTTP contract; observation
@@ -142,6 +152,62 @@ class SurveyorBackend:
             return {"ok": True, "command": result}
         return {"ok": True}
 
+    def _start_recording_batch(self, label):
+        self._ready()
+        if (self._owner is not None or self.missions.active or self._recording_batch is not None
+                or self.controller.snapshot()["control_lease_remaining_s"] is not None):
+            raise RuntimeError("Release control and finish the current batch before starting an experiment recording")
+        if self.controller.recorder is None:
+            raise RuntimeError("Experiment batches require a recording-enabled backend")
+        if not isinstance(label, str) or not label.strip() or len(label) > 80:
+            raise ValueError("Experiment label must contain 1 to 80 characters")
+        from ..recording import SurveyorRecorder
+        from ..visualization import SurveyorVisualization
+        identifier = uuid.uuid4().hex
+        directory = log_directory() / "surveyor" / "batches" / identifier
+        recorder = SurveyorRecorder(directory / "events.jsonl")
+        visualization = None
+        try:
+            recorder.open()
+            visualization = SurveyorVisualization(recorder)
+            from boats.heron.backend.mapping.lake import LakeSafetyGeometry
+            visualization.geometry(LakeSafetyGeometry().lake_geojson())
+            recorder.set_recording(True)
+            if not recorder.record("experiment_started", label=label, batch_id=identifier):
+                raise RuntimeError(recorder.error or "Could not start experiment recording")
+            self.controller.recorder.set_batch(recorder)
+            info = dict(batch_id=identifier, label=label, directory=str(directory),
+                        status="recording", started_ns=time.time_ns())
+            (directory / "manifest.json").write_text(json.dumps(info, indent=2) + "\n")
+            self._recording_batch = (info, recorder, visualization)
+            return dict(info)
+        except BaseException:
+            self.controller.recorder.set_batch(None)
+            recorder.close()
+            if visualization is not None:
+                visualization.close()
+            raise
+
+    def _finish_recording_batch(self, status, reason=None):
+        info, recorder, visualization = self._recording_batch
+        self.controller.recorder.set_batch(None)
+        self._recording_batch = None
+        recorder.record("experiment_finished", status=status, reason=reason)
+        try:
+            try:
+                recorder.close()  # Drain events before finalizing MCAP/RRD subscribers.
+            finally:
+                visualization.close()
+        except Exception as exc:
+            recorder.error = recorder.error or f"Recording finalization failed: {exc}"
+        info.update(status="recording_failed" if recorder.error else status,
+                    reason=reason, recording_error=recorder.error, finished_ns=time.time_ns())
+        from pathlib import Path
+        (Path(info["directory"]) / "manifest.json").write_text(json.dumps(info, indent=2) + "\n")
+        if recorder.error:
+            raise RuntimeError(f"Experiment recording failed: {recorder.error}")
+        return dict(info)
+
     def command(self, action, data):
         if not isinstance(action, str):
             raise ValueError("A command action is required")
@@ -149,6 +215,17 @@ class SurveyorBackend:
             try:
                 if self._closing:
                     raise RuntimeError("Surveyor backend is closing")
+                if action == "recording_batch_start":
+                    return self._start_recording_batch(data.get("label"))
+                if action == "recording_batch_finish":
+                    if self._recording_batch is None or data.get("batch_id") != self._recording_batch[0]["batch_id"]:
+                        raise RuntimeError("Experiment recording batch is unavailable")
+                    if self._owner is not None:
+                        raise RuntimeError("Release experiment control before finishing its recording")
+                    status = data.get("status")
+                    if status not in {"completed", "failed", "interrupted"}:
+                        raise ValueError("Invalid experiment recording result")
+                    return self._finish_recording_batch(status, data.get("reason"))
                 if action == "power":
                     # Validate before revoking ownership or touching the controller.
                     power_body(data.get("device"), data.get("enabled"))
@@ -161,7 +238,7 @@ class SurveyorBackend:
                 self._expire_owner()
                 if action == "stop":
                     self._revoke("global_stop")
-                    return {"ok": True, "command": self.controller.stop()}
+                    return {"ok": True, "command": self.controller.stop(reason="operator_global_stop")}
                 if action == "reset_stop":
                     if self._owner is not None:
                         raise RuntimeError("Release control before resetting stop")
@@ -175,7 +252,9 @@ class SurveyorBackend:
                     if not isinstance(label, str) or not label.strip() or len(label) > 80:
                         raise ValueError("Control label must contain 1 to 80 characters")
                     public_id = uuid.uuid4().hex
-                    if not self._log("control_acquired", owner=public_id, label=label):
+                    recorder = self.controller.recorder
+                    if (recorder is not None and recorder.recording and
+                            not self._log("control_acquired", owner=public_id, label=label)):
                         raise RuntimeError("Could not record control acquisition")
                     self._owner = dict(id=secrets.token_urlsafe(32), public_id=public_id,
                                        label=label, until=self._clock() + self.controller.control_lease)
@@ -258,10 +337,16 @@ class SurveyorBackend:
                 state = self.controller.snapshot()
                 if state["connected"] and (mission_active or state["control_lease_remaining_s"] is not None):
                     self.controller.set_standby_mode()
+                if self._recording_batch is not None:
+                    self._finish_recording_batch("interrupted", "Backend closed")
         finally:
             # Release the API lock before joining its runtime tick worker.
             try:
                 if self.sensors is not None:
                     self.sensors.close()
             finally:
-                self.runtime.close()
+                try:
+                    self.runtime.close()
+                finally:
+                    if self.recording is not None:
+                        self.recording.close()

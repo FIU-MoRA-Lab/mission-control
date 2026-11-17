@@ -38,6 +38,9 @@ class SessionRecorder:
         self._lifecycle = threading.RLock()
         self._opened = False
         self._closed = False
+        # Session files may be prepared by the backend at launch, but no data
+        # is admitted until the operator explicitly starts recording.
+        self._recording = False
         self._last_flush = 0.0
         self._worker = threading.Thread(target=self._run, name="session-recorder", daemon=True)
 
@@ -63,11 +66,29 @@ class SessionRecorder:
 
     def write(self, record):
         with self._lifecycle:
-            if not self._opened or self._closed:
+            if self._closed:
+                return record.payload
+            if not self._opened:
                 raise RuntimeError("Recorder is not open")
+            if not self._recording:
+                return record.payload
             try: self._queue.put_nowait(record)
             except queue.Full: self.errors.append("Recorder queue full; record dropped")
         return record.payload
+
+    @property
+    def recording(self):
+        return self._recording and not self._closed
+
+    def set_recording(self, enabled):
+        with self._lifecycle:
+            if self._closed:
+                raise RuntimeError("Recording has already been saved")
+            if enabled and not self._opened:
+                self.open()
+            self._recording = bool(enabled)
+        if not enabled:
+            self.flush()
 
     def log_message(self, message, *, direction="rx", receive_timestamp_ns=None):
         if message is None or (self.msg_types and message.get_type().upper() not in self.msg_types): return

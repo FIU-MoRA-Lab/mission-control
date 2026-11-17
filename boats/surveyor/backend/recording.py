@@ -24,13 +24,16 @@ class SurveyorRecorder:
         name = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
         self.output_path = Path(path) if path is not None else data_directory() / "logs" / "surveyor" / name / "events.jsonl"
         self.active_path = partial_path(self.output_path)
-        self.error = None
+        self._error = None
+        self._batch = None
         self._queue = queue.Queue(maxsize=queue_size)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._media_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
         self._file = None
         self._closed = False
+        self._recording = False
         self._subscribers = []
 
     def subscribe(self, callback):
@@ -51,9 +54,32 @@ class SurveyorRecorder:
             self._thread = threading.Thread(target=self._run, name="surveyor-recorder", daemon=True)
             self._thread.start()
 
+    @property
+    def error(self):
+        return self._error or (self._batch.error if self._batch is not None else None)
+
+    @error.setter
+    def error(self, value):
+        self._error = value
+
+    def set_batch(self, recorder):
+        """Attach an independent experiment sink, preserving manual recording."""
+        with self._media_lock, self._lock:
+            if recorder is not None and self._batch is not None:
+                raise RuntimeError("An experiment recording is already active")
+            self._batch = recorder
+
     def record(self, event, **data):
         with self._lock:
-            if self._closed or self._thread is None or self.error:
+            batch_ok = self._batch.record(event, **data) if self._batch is not None else True
+            local_ok = self._record_local(event, **data)
+            return batch_ok and (local_ok if self._recording or self._batch is None else True)
+
+    def _record_local(self, event, **data):
+        with self._lock:
+            if self._closed or not self._recording:
+                return False
+            if self._thread is None or self.error:
                 self.error = self.error or "Surveyor recorder is not open"
                 return False
             stamp = time.time_ns()
@@ -69,13 +95,24 @@ class SurveyorRecorder:
             return True
 
     def record_camera_frame(self, jpeg, *, acquired_ns, sequence):
+        # Finalization waits for in-flight media without blocking command event
+        # admission on JPEG disk I/O.
+        with self._media_lock:
+            batch_ok = (self._batch.record_camera_frame(jpeg, acquired_ns=acquired_ns, sequence=sequence)
+                        if self._batch is not None else True)
+            local_ok = self._record_camera_local(jpeg, acquired_ns=acquired_ns, sequence=sequence)
+            return batch_ok and (local_ok if self._recording or self._batch is None else True)
+
+    def _record_camera_local(self, jpeg, *, acquired_ns, sequence):
         """Write media on the camera worker, never on the control/receive path.
 
         Sensor workers must be joined before closing the recorder. The event is
         admitted only after its JPEG has been published beside the session log.
         """
         with self._lock:
-            if self._closed or self._thread is None or self.error:
+            if self._closed or not self._recording:
+                return False
+            if self._thread is None or self.error:
                 self.error = self.error or "Surveyor recorder is not open"
                 return False
         relative = Path(self.output_path.stem + "_media") / "camera" / f"{sequence:08d}_{uuid.uuid4().hex}.jpg"
@@ -89,8 +126,30 @@ class SurveyorRecorder:
         except OSError as exc:
             self.error = f"Surveyor camera recording failed: {exc}"
             return False
-        return self.record("sensor_camera_frame", acquired_ns=acquired_ns, sequence=sequence,
+        return self._record_local("sensor_camera_frame", acquired_ns=acquired_ns, sequence=sequence,
                            path=relative.as_posix(), media_type="image/jpeg", bytes=len(jpeg))
+
+    @property
+    def recording(self):
+        return (self._recording and not self._closed) or (self._batch is not None and self._batch.recording)
+
+    def set_recording(self, enabled):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Recording has already been saved")
+            self._recording = bool(enabled)
+        if not enabled:
+            self.flush()
+
+    def flush(self):
+        if self._thread is not None and not self._closed:
+            with self._queue.all_tasks_done:
+                while self._queue.unfinished_tasks:
+                    if self.error:
+                        raise RuntimeError(self.error)
+                    self._queue.all_tasks_done.wait(timeout=0.1)
+            if self._file:
+                self._file.flush()
 
     def _run(self):
         try:
@@ -100,11 +159,14 @@ class SurveyorRecorder:
                 except queue.Empty:
                     self._file.flush()
                     continue
-                self._file.write(line)
-                if self._subscribers:
-                    event = json.loads(line)
-                    for callback in self._subscribers:
-                        callback(event)
+                try:
+                    self._file.write(line)
+                    if self._subscribers:
+                        event = json.loads(line)
+                        for callback in self._subscribers:
+                            callback(event)
+                finally:
+                    self._queue.task_done()
             self._file.flush()
         except Exception as exc:
             self.error = f"Surveyor event recording failed: {exc}"

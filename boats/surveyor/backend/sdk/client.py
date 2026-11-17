@@ -1,5 +1,6 @@
 """Synchronous Surveyor client; observation never renews a control lease."""
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
 import math
 import time
@@ -47,22 +48,25 @@ class Mission:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("Mission wait timeout must be finite and positive")
         deadline = time.monotonic() + timeout
+        terminal = False
         try:
             while True:
                 info = self.status()
                 if info["status"] == target:
                     return info
                 if info["status"] not in pending:
+                    terminal = info["status"] in {"completed", "cancelled", "failed"}
                     raise RuntimeError(f"Mission {info['status']}: {info.get('reason')}")
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Mission wait timed out")
                 self.control.renew()
                 time.sleep(min(0.1, self.control.lease_s / 3, max(0, deadline - time.monotonic())))
         except BaseException as exc:
-            try:
-                self.cancel()
-            except Exception as cleanup:
-                exc.add_note(f"Mission cancellation also failed: {cleanup}")
+            if not terminal:
+                try:
+                    self.cancel()
+                except Exception as cleanup:
+                    exc.add_note(f"Mission cancellation also failed: {cleanup}")
             raise
 
     def wait_until_uploaded(self, timeout=120):
@@ -201,6 +205,23 @@ class MissionControl:
 
     def _command(self, action, **data):
         return self._request("/command", dict(action=action, **data))
+
+    @contextmanager
+    def recording_batch(self, label):
+        """Record an entire experiment, including control release, in its own files."""
+        info = self._command("recording_batch_start", label=label)
+        try:
+            yield info
+        except BaseException as exc:
+            try:
+                self._command("recording_batch_finish", batch_id=info["batch_id"],
+                              status="interrupted" if isinstance(exc, KeyboardInterrupt) else "failed",
+                              reason=str(exc))
+            except Exception as cleanup:
+                exc.add_note(f"Experiment recording finalization also failed: {cleanup}")
+            raise
+        else:
+            self._command("recording_batch_finish", batch_id=info["batch_id"], status="completed")
 
     def state(self):
         result = self._request("/sdk/state")

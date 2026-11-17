@@ -8,7 +8,8 @@ There is no shared vehicle-control interface to maintain across boats.
 - [`surveyor/`](surveyor/README.md): Surveyor connections, controller/runtime,
   event/media logging, standalone API/SDK, route missions, and sensor collection implemented;
   common native map/camera/control/recording workspace, boat-specific plot fields,
-  joystick input and replay implemented. Experiment batch integration remains pending.
+  joystick input and replay implemented. GPS waypoint motion experiments and a timed
+  in-place spin case are available through the Surveyor SDK runner.
 
 One app instance owns one boat and one backend. Backend HTTP ports and viewer
 receiver ports are allocated independently. Launch Heron and Surveyor separately

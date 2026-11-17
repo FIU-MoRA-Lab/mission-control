@@ -1,6 +1,6 @@
 # SeaRobotics Surveyor
 
-Endpoint connections, a controller/runtime, sensor collection, JSONL/media logging,
+Endpoint connections, a controller/runtime, sensor collection, three-format logging,
 and a standalone HTTP API/Python SDK with route missions are implemented.
 `uv run mission-control --boat surveyor` restores Surveyor's Ethernet settings
 and opens the same native workspace as Heron: map and track, camera, persistent
@@ -21,7 +21,7 @@ The control panel exposes Standby, joystick thrust/differential thrust,
 magnetic heading, Station Keep, HYPACK, Waypoint (the route already
 stored onboard), and Go to ERP. There are no manual thrust sliders. Selecting
 Thruster requests neutral; enable the joystick to drive. Heading uses the boat's
-reported thrust between 0 and 70%, rounded to a whole percent. HYPACK
+reported thrust between 0 and 100%, rounded to a whole percent. HYPACK
 selects mode `I` and requires an external navigation feed; the workspace does
 not generate HYPACK navigation sentences. Its command format comes from the
 [HYPACK Common Drivers SeaRobotics PSEAC table](https://amp.xylem.com/m/62451c2079c632b6/original/2026-HYPACK-Common-Drivers.pdf).
@@ -30,10 +30,18 @@ Rev E, pp. 4-5. Thrusters On/Off use `THR_ON`/`THR_OFF` in PSEAC field 5;
 Speed uses mode `G` with speed over ground in knots, and Compass Cal uses mode `3`.
 Speed targets are bounded to the documented HYCAT vessel envelope of 0-7.5 knots
 (an application limit, not an NMEA protocol limit).
-Thrusters On requires standby and sends zero targets with the enable command.
-Thrusters Off revokes ownership, cancels a mission, latches the software stop,
-and sends standby/zero targets with `THR_OFF`. Reset the software stop before
-enabling again. It remains available without fresh telemetry or a control scope.
+The Data layers tab includes requested/sent/reported thrust plots, GPS speed over
+ground in knots and km/h, commanded speed targets, course/heading, GPS position
+and quality, and attitude. The live header shows GPS speed in m/s when VTG and
+the GPS fix are fresh.
+Thrusters On requests standby first when a control mode is active, then sends
+zero targets with the enable command.
+Thrusters Off revokes ownership, cancels a mission, and sends standby/zero
+targets with `THR_OFF`. It is a reversible power safety control; select On to
+send `THR_ON` and return to standby. The emergency Stop is separate: it latches
+the software stop, sends five zero-thrust NMEA commands, then requests standby.
+Reset that latch explicitly before issuing motion commands. Thrusters Off
+remains available without fresh telemetry or a control scope.
 No power state is inferred from sent commands. Surveyor has no implemented
 MAVLink-style arm/disarm command. These software controls do not replace the
 physical kill switch.
@@ -58,8 +66,7 @@ observation. Esc/the software kill switch revoke control and request standby.
 
 The joystick mapping is the same as Heron's: left-stick Y controls normalized
 thrust and right-stick X controls normalized differential thrust. Each axis is
-converted to a percentage and independently capped at +/-70, matching the
-reference Surveyor control limits (half stick requests 50%, full stick caps at 70%).
+converted to its full percentage range independently, up to +/-100%.
 The display uses Heron's independent nonblocking 120 Hz latest-input pipe;
 manual command transmission samples the newest HID state at 50 Hz (20 ms
 nominal interval), separately from visualization and 20 Hz input recording.
@@ -83,7 +90,7 @@ connection loss/failure never retries or restarts motion. Firmware acknowledgmen
 and route-completion limitations documented below still apply. The FIU lake
 overlay is visual context; this adapter does not claim Heron's geographic guards.
 
-Sessions save JSONL, MCAP and RRD together; the Recordings & layers tab loads
+Every recorded session saves JSONL, MCAP and RRD together; the Recordings & layers tab loads
 Surveyor JSONL/MCAP or RRD, selects Surveyor fields, and preserves recorded map,
 camera and telemetry timing. Loading a replay releases UI control; recorded data
 never sends commands. Camera media paths in old JSONL/MCAP logs resolve beside
@@ -144,8 +151,9 @@ uv run python -m boats.surveyor.backend --host 192.168.0.50 --port 8001 --durati
 ```
 
 The command prints one JSON object per valid sentence and exits with failure if
-the connection fails or no valid messages arrive. GPS, attitude, and command
-status sentences have decoded values; unknown sentences keep their raw fields.
+the connection fails or no valid messages arrive. GPS fix, position, course,
+and speed; PSEAA attitude/IMU values; and PSEAD control status are decoded into
+named values. Every sentence also retains its raw text and positional fields.
 Missing fields remain `null`, and GPS no-fix clears the coordinates. TCP reads
 preserve split sentences across reads/timeouts and validate NMEA checksums.
 
@@ -209,8 +217,8 @@ not run a watchdog thread themselves.
 | Method | Behavior |
 | --- | --- |
 | `set_standby_mode()` | Request standby, including when telemetry is stale |
-| `set_thruster_mode(thrust, thrust_diff)` | Integer base and differential thrust, each within `[-70, 70]` |
-| `set_heading_mode(thrust, degrees)` | Integer thrust `[0, 70]`, magnetic heading `[0, 360]` |
+| `set_thruster_mode(thrust, thrust_diff)` | Integer base and differential thrust, each within `[-100, 100]` |
+| `set_heading_mode(thrust, degrees)` | Integer thrust `[0, 100]`, magnetic heading `[0, 360]` |
 | `set_speed_mode(speed_knots, degrees)` | Speed over ground `[0, 7.5]` knots, magnetic heading `[0, 360]`; requires GPS |
 | `set_compass_cal_mode()` | Request onboard compass calibration with a motion watchdog |
 | `set_power(device, enabled)` | Allowlisted documented circuit and a strict boolean; transmitted does not confirm power |
@@ -244,10 +252,23 @@ A software stop cannot guarantee a physical stop over a failed connection.
 ## Event logging
 
 `backend/recording.py` uses a bounded background queue to keep disk I/O out of
-the command/receive path. Default logs go to
+the command/receive path. Each session writes `events.jsonl`, `events.mcap`,
+and `events.rrd` beside one another. Default logs go to
 `logs/surveyor/<UTC-session-id>/events.jsonl`, respecting `MISSION_CONTROL_DATA_DIR`.
 Pass an explicit `SurveyorRecorder(path)` to the controller to select a destination.
 `ControllerRuntime(..., record=False)` disables automatic recorder creation.
+
+Each JSONL line and MCAP message is one event. A telemetry event keeps the
+complete raw NMEA sentence, its original positional field array, and decoded
+named values together. The RRD stores every named decoded NMEA value as a typed
+field sample, including explicit nulls, and records per-field descriptions,
+units, and sentence type. It also keeps the raw sentence on its recording
+timeline for inspection. This does not turn one NMEA sentence into multiple
+JSONL rows; the RRD exposes each named field as its own signal for tables and
+plots.
+
+See the [recording checklist](RECORDING_CHECKLIST.md) for each recoverable field,
+its JSONL/MCAP and RRD representation, and current telemetry gaps.
 
 Events preserve raw/decoded telemetry, rejected invalid sentences, connection
 lifecycle, command requests and write outcomes linked by ID, and control-expiry
@@ -288,6 +309,31 @@ Vehicle commands require an API process started with `--allow-commands`.
 The SDK cannot enable commands on a read-only backend. All command bodies,
 limits, freshness checks, and logging remain owned by the controller.
 
+### Waypoint missions from Python
+
+With the Surveyor workspace open, run the complete live mission template from a
+second terminal:
+
+```sh
+uv run python boats/surveyor/experiments/waypoint_mission_template.py
+```
+
+Edit its ordered `Waypoint` coordinates, recovery point, and `throttle_pct`
+before running. The SDK upload publishes the route to the open workspace; the
+map displays a translucent directional path, numbered waypoints, and the
+recovery point. Uploading prepares the route; `mission.start()` requests
+waypoint mode and starts motion. Surveyor route missions use throttle percent,
+not a target speed in m/s. The complete editable example is
+[`waypoint_mission_template.py`](experiments/waypoint_mission_template.py).
+
+The map's **Load route** picker accepts JSON, GeoJSON, and CSV. GeoJSON path
+coordinates are read in longitude/latitude order; CSV needs a header with
+`lat,lon` or `latitude,longitude` columns. For CSV, set a recovery point in the
+map before loading, or choose **Set recovery to current GPS** afterward. In
+Python, `Route.from_file("route.geojson")` reads a route that includes its
+recovery point; for CSV or files without one, pass it explicitly, for example
+`Route.from_file("route.csv", recovery_point=Waypoint(25.7581, -80.3736))`.
+
 The following illustrates the control API for an explicitly enabled and
 hardware-validated deployment:
 
@@ -308,9 +354,10 @@ expire. Releasing an old scope is idempotent and cannot stop a newer owner.
 The SDK starts no heartbeat thread; lease renewal is explicit. Network failures
 are surfaced and neither HTTP commands nor boat writes are automatically retried.
 
-`mc.stop()` revokes the owner and requests a latched software stop, without
-requiring that owner's capability. `mc.reset_stop()` clears the latch after
-controller checks; it does not restore ownership or start motion. Scope methods
+`mc.stop()` revokes the owner, sends five zero-thrust commands, and requests a
+latched software stop, without requiring that owner's capability.
+`mc.reset_stop()` clears the latch after controller checks; it does not restore
+ownership or start motion. Scope methods
 also include heading, station keeping, existing-route activation, and recovery
 mode. Route upload and execution use the mission API below.
 
@@ -328,13 +375,15 @@ Commands use JSON objects with `action`; owned actions also require the scope's
 Speed uses `speed_knots`/`degrees`. Power uses `device`/`enabled`; all power
 commands require ownership except global thrusters Off. SDK scopes expose
 `set_power`, `set_speed_mode`, `set_compass_cal_mode`, and `set_hypack_mode`;
-`mc.disable_thrusters()` is available without a scope. Ordinary `mc.stop()` still
-requests standby and a latched software stop; it does not switch thruster power.
+`mc.disable_thrusters()` is available without a scope and can be reversed with
+`set_power("thrusters", True)`. `mc.stop()` is the emergency action: it sends
+repeated zero-thrust commands and latches the software stop; it does not switch
+thruster power.
 Successful responses retain the controller's `transmitted` write outcome rather
 than claiming physical completion. Surveyor arming semantics are not implemented;
 quit preparation reports `arming_supported: false`.
 
-The API defaults to JSONL recording, including public ownership changes,
+The API defaults to JSONL, MCAP and RRD recording, including public ownership changes,
 command correlation IDs, and rejected API actions. Private capabilities are not
 written to the event log or returned in state. SIGINT/SIGTERM and managed-parent
 stdin EOF shut down the runtime, finalize logs, and remove the connection file
@@ -367,7 +416,7 @@ with MissionControl() as mc:
 ```
 
 `Route` accepts 1–256 points (an application limit), a required recovery point,
-and an integer throttle percentage in `[1, 70]`. Coordinates are finite WGS84
+and an integer throttle percentage in `[1, 100]`. Coordinates are finite WGS84
 decimal degrees. Invalid requests are rejected before upload writes. A route
 cannot replace an active upload/execution; cancel it first. Request standby
 before uploading if manual motion is active.
@@ -403,6 +452,15 @@ timeout, execution timeout, lost GPS, unexpected mode changes, stale status,
 recording failure, or connection loss abort execution. Where the same connection
 is still available, failure requests a latched software stop. Reconnecting never
 replays an upload or starts motion; upload again before starting a route.
+After waypoint mode has been observed, station keeping (`R`) at the final
+waypoint starts a **five-second arrival confirmation window**, provided all
+previous waypoints were reached. GPS and mode reports arrive separately; a
+previously processed GPS sample is not required to update again in the same
+control tick as the mode report. The mission waits for subsequent fresh GPS
+samples inside the requested arrival radius. It fails if confirmation times
+out, GPS is lost, or another unexpected mode is reported. Station keeping before
+the final waypoint still fails immediately. This remains a GPS arrival
+estimate rather than a firmware completion acknowledgment.
 
 `mission.cancel()` requests standby for an active upload/execution. Aborting an
 upload does not send the file-end/commit command for the partial payload. Mission
@@ -513,7 +571,8 @@ once per second. JPEG files go beside the session under
 sequences, and acquisition timestamps. Copy that media directory with the log.
 Image files are written/synced on the camera worker and published before their
 event is queued. This is sampled image recording, not a full-rate video file.
-Sensor workers stop before the JSONL recorder is drained/finalized.
+Sensor workers stop before the event recorder is drained and all three formats
+are finalized.
 
 Sensor failures are logged on status/error changes with bounded retry backoff.
 Recording failures remain visible in the shared `recording_error` and follow
@@ -529,10 +588,213 @@ independent of this requirement.
 ## Remaining integration
 
 Full old-controller feature coverage is the target. Live sensor verification,
-onboard sensor-service deployment, standalone lidar scan visualization, and
-experiment batch integration remain. Reuse the existing onboard sensor servers initially;
+onboard sensor-service deployment, and standalone lidar scan visualization
+remain. Reuse the existing onboard sensor servers initially;
 validate their behavior before replacing them. Keep the old repository as a
 protocol reference rather than adding its runtime/dependency stack.
+
+## Motion experiments
+
+The Surveyor experiment runner follows GPS waypoints; waypoint arrival ends each
+leg. `--max-seconds` is a failure timeout, not a run duration. The only timed
+case is `spin`, which applies zero forward thrust and differential thrust in
+place. Experiments require a connected Surveyor backend started with command
+control enabled; they are live commands and do not simulate the boat.
+
+Every experiment command automatically starts an independent recording batch
+**before acquiring control or moving**. No manual Record click is needed.
+The batch covers the approach, five-second pauses, maneuver, recovery, and control
+release. `thrust-ramp` records all four levels and their returns in one batch.
+The runner prints the batch directory; under the shared log root it contains:
+
+```text
+surveyor/batches/<unique batch>/
+    manifest.json
+    events.jsonl
+    events.mcap
+    events.rrd
+    events_media/camera/  # frames received while the batch is active
+```
+
+Success, failure and Ctrl+C finalize the batch with the result in `manifest.json`.
+Recording errors prevent execution or abort the active experiment, and failed
+recording files retain their partial-file names. The batch is independent of
+the workspace's manual recording, which keeps its existing setting. Restart
+the Surveyor workspace after updating the backend to enable the batch API.
+
+```sh
+# Terminal 1: open the Surveyor workspace and connect to the boat.
+uv run mission-control --boat surveyor
+
+# Terminal 2: choose one experiment; wait for recovery before running another.
+uv run python -m boats.surveyor.experiments.motion --list
+uv run python -m boats.surveyor.experiments.motion acceleration --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion straight-25
+uv run python -m boats.surveyor.experiments.motion straight-50
+uv run python -m boats.surveyor.experiments.motion straight-75
+uv run python -m boats.surveyor.experiments.motion straight-100
+# Or automatically run all four thrust levels with recovery between them:
+uv run python -m boats.surveyor.experiments.motion thrust-ramp
+uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 25 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion spin --seconds 10
+uv run python -m boats.surveyor.experiments.motion spin --seconds 10 --thrust-diff 25
+uv run python -m boats.surveyor.experiments.motion spin --seconds 10 --thrust-diff -75
+```
+
+The default [`corridor.json`](experiments/corridor.json), [`zigzag.json`](experiments/zigzag.json),
+and [`loop.json`](experiments/loop.json) routes all lie in the north end of the
+lake, inside the shoreline safety buffer and outside fountain exclusion radii. Each route segment
+and recovery path is checked against the lake safety geometry before upload.
+Route experiments automatically navigate to waypoint 1 if the boat is more than
+3 m away, using the configured recovery thrust (30% for bundled routes).
+The direct approach from the current GPS position is checked against the lake
+safety geometry before upload; an unsafe approach is rejected without movement.
+An approach failure stops the experiment before its outbound run.
+For the default corridor, waypoint 1 is **25.75832, -80.37384**. Every GPS experiment sets its recovery
+point to waypoint 1, overriding any different `recovery_point` in the route file.
+Before each outbound run, it waits **5 seconds in standby with thrust neutral**
+at waypoint 1. On arrival at the final waypoint, it again waits **5 seconds with
+thrust neutral**, then uploads and executes a separate
+one-waypoint return mission. It waits for GPS arrival within 3 m and requests
+standby before finishing or advancing to the next thrust level. A failed outbound or
+return mission stops the sequence; it never starts the next level after failure.
+The pauses keep the control lease alive. Standby does not actively hold position;
+the boat may drift. After the start pause, GPS proximity is checked again. If the
+boat drifted outside the configured arrival tolerance, one transfer at the route
+file's approach/recovery thrust brings it back before the maneuver starts. The
+five-second pause is not repeated after this correction, preventing an endless
+pause/drift/reposition loop. The correction uses normal GPS arrival and mapped
+clearance checks; a failed correction stops the experiment without retrying.
+After the endpoint pause, recovery is planned from the actual fresh GPS position
+rather than requiring the boat to remain inside the endpoint's arrival circle.
+Position checks use the same latest fresh GPGGA/GNGGA fix as mission arrival,
+rather than the merged position field, which may contain a VCGLL vessel-center
+position with different timing or precision.
+The experiments default to a consistent **3 m** arrival tolerance: the November 16
+batch `00439600266e493a9482efd0410ce5dd` observed the boat switch to station
+keeping approximately 2.78 m from its single approach waypoint, outside the
+previous 2 m software tolerance. This is an observed transition, not a confirmed
+firmware radius setting.
+The later batch `fcc4b7f0e1c34b59be20014e82f8880a` switched to station keeping at
+**4.53 m**, just after its GPS sample was processed. This is why the arrival
+confirmation window handles separate message timing and why a mode switch alone
+does not prove arrival within 3 m.
+
+Use `--arrival-radius-m` to explicitly select a different GPS tolerance for the
+approach, outbound route, pre-run position checks and recovery. It defaults to
+3 m and is never automatically widened. For a 5 m arrival tolerance:
+
+```sh
+uv run python -m boats.surveyor.experiments.motion straight-25 --arrival-radius-m 5
+```
+
+For spin, the drift radius must exceed the chosen arrival tolerance, and the
+whole drift circle must still pass the mapped clearance checks. A 5 m arrival
+tolerance therefore cannot be combined with the default 5 m spin drift radius.
+
+Default routes now use wider spacing in the northern part of the lake, north
+of the fountains. The straight corridor has just **two endpoints 33.05 m apart**,
+with no intermediate target switches. Zigzag traverses the northern corridor
+three times, with **10 waypoints, 9 legs and 8 interior turns**. Its legs stay
+**14.16–20.93 m** apart; the full maneuver is about **147.73 m** before recovery.
+The closed loop has four **16.50 m** legs and starts at
+**25.75832, -80.37381**. These paths and direct returns pass the mapped shoreline
+and fountain clearance checks; revised routes still need an observed boat run.
+
+Custom route files need ordered `waypoints` and optional `throttle_pct` (default
+20%). That configured percentage controls the return mission; the bundled routes
+use **30%** for recovery. The `gps-loop` route must end near its first waypoint.
+Use `--thrust-pct` to select the maneuver's constant route thrust for `gps-zigzag`
+or `gps-loop`, as a whole percent from **1 to 100**. If omitted, the route file's
+`throttle_pct` is used (30% for the bundled routes). The override applies only
+to the outbound maneuver: approach and recovery still use the route file's
+configured thrust. Every run retains automatic batch recording, both five-second
+neutral pauses, and recovery to waypoint 1. Run thrust levels independently:
+
+```sh
+uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 25 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 50 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 75 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 100 --arrival-radius-m 5
+```
+
+`thrust-ramp` repeats the **entire route** at 25%, returns to waypoint 1, repeats
+at 50%, returns, repeats at 75%, returns, then repeats at 100% and returns.
+This is the stepped sequence. For the single-run midpoint ramp, use
+**`acceleration`**:
+
+```sh
+uv run python -m boats.surveyor.experiments.motion acceleration --arrival-radius-m 5
+```
+
+Acceleration approaches waypoint 1, pauses neutral for five seconds, corrects
+pause drift if needed, then aligns toward the endpoint in heading mode with
+zero forward thrust. It requires fresh GPS, PSEAD status, PSEAA magnetic heading,
+and GPVTG/GNVTG true and magnetic course. The course pair converts geographic
+guidance to magnetic heading without assuming those reference frames match.
+Alignment must be observed before applying forward thrust.
+
+The profile uses distance from the **actual GPS launch position after alignment**
+to the route endpoint. The runner prints that launch position and midpoint.
+The requested profile is 0% at launch, 50% at one-quarter distance, 100% at the
+midpoint, 50% at three-quarters, and 0% at the endpoint. A 5% launch assist gets
+the stationary boat moving until the rising profile reaches 5%; this minimum
+is never reapplied during deceleration. Commands use whole thrust percentages
+and received GPS fixes, so the sampled requests may not hit the midpoint peak
+exactly. The profile is distance-based, not a time-based thrust ramp.
+
+The onboard heading controller steers while the SDK updates thrust and heading.
+It stops on GPS/heading/course loss, an unexpected mode change after heading
+mode is observed, mapped clearance failure, more than 5 m of path deviation,
+or the `--max-seconds` failure timeout. Failure attempts neutral and standby,
+preserves the recording, and does not start recovery. Endpoint arrival uses
+`--arrival-radius-m`: entering that circle ends the profile and requests zero,
+even if the exact endpoint has not been reached. Deceleration reduces requested
+forward thrust; it does not apply reverse thrust or guarantee physical braking.
+After success it pauses neutral for five seconds and returns to waypoint 1 at
+the configured recovery thrust (30% for the default corridor). This new control
+profile has only been tested with fake telemetry, not on the boat.
+
+Each `straight-*` command runs just that thrust level and returns, allowing you
+to inspect the result before choosing the next command. Zigzag and loop also
+return to waypoint 1. `spin` alone uses
+`--seconds` (default 10, maximum 3600). `--max-seconds` (default 600) limits each
+waypoint mission if GPS arrival never occurs. A GPS loop follows a closed path;
+it does not rotate in place.
+Spin accepts `--thrust-diff` as an integer from **-100 to 100%** (default **50%**).
+Forward thrust remains zero; changing the sign requests the opposite spin
+direction. Run each differential separately, for example 25, 50, 75, 100,
+then -25, -50, -75, -100. Each spin ends with neutral and standby.
+
+Spin uses its own [`spin.json`](experiments/spin.json) waypoint:
+**25.75832, -80.373675**, in the northern middle of the lake, north of the
+fountains. It requires fresh GPS and automatically navigates to that waypoint
+at 30% route thrust, waits five seconds with neutral thrust, spins, waits five
+seconds with neutral thrust, then navigates back to the same waypoint.
+If the first pause moves it outside the arrival tolerance but still inside its
+spin drift limit, it makes one corrective transfer before spinning. Exceeding
+the spin drift limit still aborts; correction never overrides that limit.
+The approach and return segments must clear the mapped lake safety geometry.
+`--route` can override the spin file; its first waypoint is the spin center.
+
+The default **5 m** drift limit can be set with `--spin-radius-m` (must exceed
+the 3 m arrival tolerance). Before taking control, the full drift circle is
+checked against the shoreline and fountain exclusions, including the map's
+safety padding. GPS is checked before each differential command, with at most
+0.2 seconds of sleep between checks, and throughout both pauses. If GPS becomes
+unavailable, a state request fails, or the drift limit is exceeded, the run
+aborts; the spin cleanup attempts neutral and standby, with no automatic return
+or subsequent spin. On successful completion, the return uses fresh GPS and a
+validated segment from the boat's actual position.
+
+```sh
+uv run python -m boats.surveyor.experiments.motion spin --seconds 10 --thrust-diff 25 --spin-radius-m 5
+```
+
+This is a GPS drift monitor, not active position holding or collision avoidance.
+GPS error, telemetry/network delay and coasting can carry the boat beyond the
+configured radius; leave additional physical clearance. No live boat validation
+has been performed for this experiment.
 
 Reuse the shared map renderer and basemap infrastructure. Keep Surveyor's missions,
 locations, settings and saved layouts separate. Running alongside Heron will use a

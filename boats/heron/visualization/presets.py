@@ -28,7 +28,7 @@ THRUSTER_FEEDBACK = [
 ]
 THROTTLE = [f"{CONTROL_ROOT}/{stage}_throttle" for stage in ("requested", "sent", "received")] + [raw("RC_CHANNELS_OVERRIDE", "chan3_raw", True), raw("RC_CHANNELS_OVERRIDE", "chan3_raw"), raw("RC_CHANNELS", "chan3_raw"), *SERVO]
 STEERING = [f"{CONTROL_ROOT}/{stage}_steering" for stage in ("requested", "sent", "received")] + [raw("RC_CHANNELS_OVERRIDE", "chan1_raw", True), raw("RC_CHANNELS_OVERRIDE", "chan1_raw"), raw("RC_CHANNELS", "chan1_raw"), *SERVO]
-STATE = [f"{STATE_ROOT}/{name}" for name in ("armed", "manual", "auto", "hold", "input_active", "joystick_connected")]
+STATE = [f"{STATE_ROOT}/{name}" for name in ("armed", "manual", "auto", "hold", "input_active", "joystick_connected", "leak_detected")]
 LOCAL = ["/diagnostics/local/" + name for name in ("armed", "manual", "auto", "hold", "connected", "mission_uploaded", "mission_started", "mission_uploading", "mission_starting", "simulation")]
 PRESETS = {
     "fields": ("Individual fields", []),
@@ -36,7 +36,7 @@ PRESETS = {
     "throttle": ("Throttle + servos", [("Throttle + servos · PWM µs", THROTTLE)]),
     "steering": ("Steering + servos", [("Steering + servos · PWM µs", STEERING)]),
     "thruster_feedback": ("Thruster feedback", THRUSTER_FEEDBACK),
-    "states": ("Vehicle & mission state", [("Armed, modes & input · 0/1", STATE), ("GCS mode, mission & link · 0/1", LOCAL), ("Current waypoint", ["/telemetry/current_wp", raw("MISSION_CURRENT", "seq")]), ("Vehicle status · MAV_STATE", [f"{STATE_ROOT}/system_status"]), ("Unhealthy enabled sensors · count", [f"{STATE_ROOT}/unhealthy_sensors"])]),
+    "states": ("Vehicle & mission state", [("Vehicle, input & leak state · 0/1", STATE), ("GCS mode, mission & link · 0/1", LOCAL), ("Current waypoint", ["/telemetry/current_wp", raw("MISSION_CURRENT", "seq")]), ("Vehicle status · MAV_STATE", [f"{STATE_ROOT}/system_status"]), ("Unhealthy enabled sensors · count", [f"{STATE_ROOT}/unhealthy_sensors"])]),
     "state_changes": ("State changes", []),
     "activity": ("Activity & errors", [("Armed, modes & input · 0/1", STATE)]),
 }

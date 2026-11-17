@@ -16,18 +16,25 @@ from .searobotics.transport import SurveyorTransport
 def monitor_state(endpoints, duration, log_path=None):
     from .controller import ControllerRuntime, SurveyorController
     from .recording import SurveyorRecorder
+    from .visualization import SurveyorVisualization
 
     recorder = SurveyorRecorder(log_path)
+    recording = SurveyorVisualization(recorder)
     controller = SurveyorController(endpoints, recorder=recorder)
     received = False
-    with ControllerRuntime(controller) as runtime:
-        print(f"Surveyor event log: {recorder.output_path}", file=sys.stderr)
-        deadline = time.monotonic() + duration
-        while time.monotonic() < deadline:
-            state = runtime.snapshot()
-            received = received or bool(state["messages"])
-            print(json.dumps(state, allow_nan=False), flush=True)
-            time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    try:
+        with ControllerRuntime(controller) as runtime:
+            print(f"Surveyor event log: {recorder.output_path}", file=sys.stderr)
+            print(f"Surveyor MCAP: {recording.mcap_path}", file=sys.stderr)
+            print(f"Surveyor RRD: {recording.stream.path}", file=sys.stderr)
+            deadline = time.monotonic() + duration
+            while time.monotonic() < deadline:
+                state = runtime.snapshot()
+                received = received or bool(state["messages"])
+                print(json.dumps(state, allow_nan=False), flush=True)
+                time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    finally:
+        recording.close()
     if recorder.error:
         print(recorder.error, file=sys.stderr)
         return 1
@@ -43,7 +50,7 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=SurveyorEndpoints.port)
     parser.add_argument("--duration", type=float, default=10.0, help="Receive for this many seconds (default: 10)")
     parser.add_argument("--state", action="store_true", help="Monitor background controller state with reconnection and event logging")
-    parser.add_argument("--log", help="JSONL output path for --state (default: logs/surveyor/<session>/events.jsonl)")
+    parser.add_argument("--log", help="Surveyor session JSONL path for --state; matching MCAP and RRD files are saved beside it")
     args = parser.parse_args(argv)
     if not math.isfinite(args.duration) or args.duration <= 0:
         parser.error("--duration must be finite and positive")

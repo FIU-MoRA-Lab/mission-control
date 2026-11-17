@@ -6,37 +6,75 @@ import threading
 import time
 
 import numpy as np
+import pyarrow as pa
 import rerun as rr
 from mcap.writer import Writer
 
 from backend.paths import partial_path, publish_file
 from boats.heron.visualization.blueprint import blueprint
 from boats.heron.visualization.viewer_stream import ViewerStream
+from .searobotics.telemetry import FIELD_SPECS, field_spec
 
 
 PRESETS = {
     "fields": ("Individual fields", []),
-    "controls": ("Surveyor controls", [
+    "controls": ("Control chain", [
         ("Thrust · %", ["/input/joystick/requested_throttle", "/surveyor/commands/sent_thrust_pct", "/surveyor/PSEAD/thrust_pct"]),
         ("Differential thrust · %", ["/input/joystick/requested_difference", "/surveyor/commands/sent_difference_pct", "/surveyor/PSEAD/thrust_difference_pct"]),
     ]),
-    "navigation": ("Navigation", [("Position · degrees", ["/surveyor/GPGGA/latitude_deg", "/surveyor/GPGGA/longitude_deg", "/surveyor/GNGGA/latitude_deg", "/surveyor/GNGGA/longitude_deg"])]),
-    "attitude": ("Attitude", [("Attitude · degrees", [f"/surveyor/PSEAA/{name}" for name in ("pitch_deg", "roll_deg", "heading_magnetic_deg")])]),
+    "throttle": ("Thrust commands", [
+        ("Requested · sent · reported thrust · %", ["/input/joystick/requested_throttle", "/surveyor/commands/sent_thrust_pct", "/surveyor/PSEAD/thrust_pct"]),
+    ]),
+    "steering": ("Differential thrust", [
+        ("Requested · sent · reported difference · %", ["/input/joystick/requested_difference", "/surveyor/commands/sent_difference_pct", "/surveyor/PSEAD/thrust_difference_pct"]),
+    ]),
+    "speed": ("Speed over ground", [
+        ("Measured speed over ground · knots", ["/surveyor/GPVTG/speed_over_ground_knots", "/surveyor/GNVTG/speed_over_ground_knots"]),
+        ("Measured speed over ground · km/h", ["/surveyor/GPVTG/speed_over_ground_kmh", "/surveyor/GNVTG/speed_over_ground_kmh"]),
+        ("Commanded speed target · knots", ["/surveyor/PSEAD/command_speed_knots"]),
+    ]),
+    "heading": ("Heading and course", [
+        ("Heading · degrees", ["/surveyor/PSEAA/heading_magnetic_deg", "/surveyor/PSEAD/command_heading_magnetic_deg"]),
+        ("Course over ground · degrees", ["/surveyor/GPVTG/track_true_deg", "/surveyor/GNVTG/track_true_deg", "/surveyor/GPVTG/track_magnetic_deg", "/surveyor/GNVTG/track_magnetic_deg"]),
+    ]),
+    "navigation": ("GPS position and quality", [
+        ("Position · degrees", ["/surveyor/GPGGA/latitude_deg", "/surveyor/GPGGA/longitude_deg", "/surveyor/GNGGA/latitude_deg", "/surveyor/GNGGA/longitude_deg"]),
+        ("GPS fix and precision", ["/surveyor/GPGGA/gps_fix_quality", "/surveyor/GNGGA/gps_fix_quality", "/surveyor/GPGGA/hdop", "/surveyor/GNGGA/hdop", "/surveyor/GPVTG/gps_mode", "/surveyor/GNVTG/gps_mode"]),
+    ]),
+    "attitude": ("Attitude and motion", [("Attitude · degrees", [f"/surveyor/PSEAA/{name}" for name in ("pitch_deg", "roll_deg", "heading_magnetic_deg", "yaw_rate_deg_s")])]),
+    "power": ("Battery and power", [("Battery telemetry", [
+        "/surveyor/PSEAB/battery_voltage", "/surveyor/PSEAB/charge_remaining",
+        "/surveyor/PSEAB/battery_current", "/surveyor/PSEAB/battery_temperature",
+        "/surveyor/PSEAB/system_current", "/surveyor/PSEAB/port_thruster_current",
+        "/surveyor/PSEAB/starboard_thruster_current",
+    ])]),
+    "system": ("System status", [("Analog system values", [
+        f"/surveyor/PSEAE/analog_value_{index}" for index in range(1, 6)
+    ])]),
     "sensors": ("Sensors", []),
     "states": ("Vehicle & mission state", []),
     "activity": ("Activity", []),
 }
 UNITS = {"thrust_pct": "%", "thrust_difference_pct": "%", "requested_throttle":"%", "requested_difference":"%", "latitude_deg": "°", "longitude_deg": "°"}
+ARROW_TYPES = {
+    "number": pa.float64(),
+    "integer": pa.int64(),
+    "boolean": pa.bool_(),
+    "text": pa.string(),
+}
 
 
 def descriptor(path, value, group):
     name = path.rsplit("/", 1)[-1]
-    dtype = "bool" if isinstance(value, bool) else "number" if isinstance(value, (int, float)) else "text"
-    unit = UNITS.get(name, "%" if name.endswith("_pct") else "°/s" if name.endswith("_deg_s") else "°" if name.endswith("_deg") else "°C" if name.endswith("_c") else "g" if name.endswith("_g") else "m" if name.endswith("_m") else "")
+    spec = field_spec(group, name)
+    dtype = ({"number": "number", "integer": "number", "boolean": "bool", "text": "text"}[spec[2]]
+             if spec else "bool" if isinstance(value, bool) else "number" if isinstance(value, (int, float)) else "text")
+    unit = spec[1] if spec else UNITS.get(name, "%" if name.endswith("_pct") else "°/s" if name.endswith("_deg_s") else "°" if name.endswith("_deg") else "°C" if name.endswith("_c") else "g" if name.endswith("_g") else "m" if name.endswith("_m") else "")
+    description = spec[0] if spec else "Surveyor reported value; ground-station acquisition time."
     return dict(id=path, path=path, label=name.replace("_", " "), unit=unit, group=group,
                 category="01 · Surveyor telemetry" if path.startswith("/surveyor/") else "02 · Sensors",
                 source=path, kind="telemetry", data_type=dtype, available=True,
-                default=name in {"thrust_pct", "thrust_difference_pct", "heading_magnetic_deg"}, tags=["surveyor", group], description="Surveyor reported value; ground-station acquisition time.")
+                default=name in {"thrust_pct", "thrust_difference_pct", "heading_magnetic_deg", "speed_over_ground_knots", "speed_over_ground_kmh"}, tags=["surveyor", group], description=description)
 
 
 def chart_presets(catalog):
@@ -54,9 +92,9 @@ def chart_presets(catalog):
 
 
 class SurveyorVisualization:
-    def __init__(self, recorder, tiles, url):
+    def __init__(self, recorder, tiles=None, url=None):
         self.recorder, self.tiles, self.url = recorder, tiles, url
-        self.basemap = tiles.metadata()
+        self.basemap = tiles.metadata() if tiles is not None else None
         self.lock = threading.RLock()
         self.stream = ViewerStream(Path(recorder.output_path).with_suffix(".rrd"), url)
         self.mcap_path = Path(recorder.output_path).with_suffix(".mcap")
@@ -65,13 +103,18 @@ class SurveyorVisualization:
         self.writer.start(profile="surveyor", library="mission-control")
         self.schema = self.writer.register_schema(name="surveyor.event.v1", encoding="jsonschema", data=b'{"type":"object"}')
         self.channels = {}
-        from .searobotics.telemetry import ATTITUDE_FIELDS
-        self.fields = {path: descriptor(path, value, kind) | {"available": False}
-                       for kind, names in {"PSEAA": ATTITUDE_FIELDS,
-                                           "PSEAD": ("control_mode", "command_heading_magnetic_deg", "thrust_pct", "thrust_difference_pct"),
-                                           "GPGGA": ("latitude_deg", "longitude_deg", "gps_fix_quality"),
-                                           "GNGGA": ("latitude_deg", "longitude_deg", "gps_fix_quality")}.items()
-                       for name in names for path, value in [(f"/surveyor/{kind}/{name}", "" if name == "control_mode" else 0)]}
+        self.fields = {f"/surveyor/{kind}/{name}": descriptor(
+                            f"/surveyor/{kind}/{name}", None, kind) | {"available": False}
+                       for kind, fields in FIELD_SPECS.items() for name in fields}
+        for kind, fields in FIELD_SPECS.items():
+            for name, (description, unit, value_type) in fields.items():
+                path = f"/surveyor/{kind}/{name}"
+                self.stream.log(path + "/schema", rr.AnyValues(
+                    sentence_type=kind,
+                    description=description,
+                    unit=unit,
+                    protocol_type=value_type,
+                ), static=True)
         for path in ("/input/joystick/requested_throttle", "/input/joystick/requested_difference", "/surveyor/commands/sent_thrust_pct", "/surveyor/commands/sent_difference_pct"):
             self.fields[path]=descriptor(path,0,"Controls") | {"available":False}
         self.started_ns = time.time_ns()
@@ -107,8 +150,11 @@ class SurveyorVisualization:
         self.stream.set_time("mission", duration=np.timedelta64(stamp-self.started_ns, "ns"))
         self.stream.set_time("receive_time", timestamp=np.datetime64(stamp, "ns"))
 
-    def _value(self, path, value, group):
-        if value is None or isinstance(value, (dict, list)): return
+    def _value(self, path, value, group, *, deduplicate=True):
+        name = path.rsplit("/", 1)[-1]
+        spec = field_spec(group, name)
+        if value is None and spec is None: return
+        if isinstance(value, (dict, list)): return
         if isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isfinite(value): return
         new = descriptor(path, value, group)
         previous = self.fields.get(path)
@@ -116,9 +162,16 @@ class SurveyorVisualization:
             self.fields[path] = new
             self._catalog_changed = True
         # Constant state/text lanes do not need 20 identical rows each second.
-        if isinstance(value, (bool,str)) and path in self._last_values and self._last_values[path] == value: return
+        if deduplicate and isinstance(value, (bool,str)) and path in self._last_values and self._last_values[path] == value: return
         self._last_values[path] = value
-        if isinstance(value, bool):
+        if spec is not None:
+            _, _, value_type = spec
+            state = "null" if value is None else "present"
+            self.stream.log(path, rr.AnyValues(
+                state=pa.array([state], type=pa.string()),
+                value=pa.array([value], type=ARROW_TYPES[value_type]),
+            ))
+        elif isinstance(value, bool):
             self.stream.log(path, rr.StateChange(state=["true" if value else "false"]))
         elif isinstance(value, (int, float)):
             self.stream.log(path, rr.Scalars(value))
@@ -127,7 +180,7 @@ class SurveyorVisualization:
 
     def event(self, event):
         with self.lock:
-            if self.closed: return
+            if self.closed or not self.recorder.recording: return
             topic = "/surveyor/" + event["event"]
             if topic not in self.channels:
                 self.channels[topic] = self.writer.register_channel(topic=topic, message_encoding="json", schema_id=self.schema)
@@ -138,17 +191,43 @@ class SurveyorVisualization:
             self._time(stamp)
             if event["event"] == "telemetry":
                 kind = data["sentence_type"]
-                for name, value in data["values"].items(): self._value(f"/surveyor/{kind}/{name}", value, kind)
-                self.stream.log(f"/records/surveyor/{kind}", rr.TextLog(data["raw"]))
+                # Unknown sentence types can appear after startup. Register
+                # their positional field descriptions as soon as the decoder
+                # has established the fields, then log every field on every
+                # sentence (including repeated text and explicit nulls).
+                for name, (description, unit, value_type) in FIELD_SPECS.get(kind, {}).items():
+                    path = f"/surveyor/{kind}/{name}"
+                    if path not in self.fields:
+                        self.fields[path] = descriptor(path, None, kind) | {"available": False}
+                        self._catalog_changed = True
+                        self.stream.log(path + "/schema", rr.AnyValues(
+                            sentence_type=kind,
+                            description=description,
+                            unit=unit,
+                            protocol_type=value_type,
+                        ), static=True)
+                for name, value in data["values"].items():
+                    self._value(f"/surveyor/{kind}/{name}", value, kind, deduplicate=False)
                 values = data["values"]
-                if kind in {"GPGGA", "GNGGA"} and values.get("gps_fix_quality"):
-                    self.last_gps = [values["latitude_deg"], values["longitude_deg"]]
+                has_fix = (
+                    kind in {"GPGGA", "GNGGA"} and bool(values.get("gps_fix_quality"))
+                ) or (
+                    kind in {"GPGLL", "GNGLL", "VCGLL"} and values.get("gps_status") == "A"
+                )
+                coordinates = [values.get("latitude_deg"), values.get("longitude_deg")]
+                valid_coordinates = (
+                    all(isinstance(value, (int, float)) and math.isfinite(value) for value in coordinates)
+                    and -90 <= coordinates[0] <= 90
+                    and -180 <= coordinates[1] <= 180
+                )
+                if has_fix and valid_coordinates:
+                    self.last_gps = coordinates
                     self.last_gps_ns = stamp
                     self.stream.log("geo/vehicle", rr.GeoPoints(lat_lon=[self.last_gps], colors=[255,45,55], radii=rr.Radius.ui_points(7)))
                     if len(self.track) == 128: self.track = [self.track[-1]]; self.block += 1
                     self.track.append(self.last_gps)
                     if len(self.track) > 1: self.stream.log(f"geo/track/{self.block}", rr.GeoLineStrings(lat_lon=[self.track], colors=[100,190,250]))
-                elif kind in {"GPGGA", "GNGGA"}:
+                elif kind in {"GPGGA", "GNGGA", "GPGLL", "GNGLL", "VCGLL"} and not has_fix:
                     if self.last_gps is not None: self.stream.log("geo/vehicle",rr.Clear(recursive=True))
                     self.last_gps=None; self.last_gps_ns=None; self.track=[]; self.block+=1
             elif event["event"] == "sensor_sample":
@@ -202,11 +281,30 @@ class SurveyorVisualization:
 
     def snapshot(self, state, route):
         with self.lock:
+            if self.closed: return
             self._time(time.time_ns())
-            if not state.get("gps_ready") and self.last_gps is not None:
+            values = state.get("values", {})
+            position = [values.get("latitude_deg"), values.get("longitude_deg")]
+            position_available = (
+                state.get("gps_ready")
+                and all(isinstance(value, (int, float)) and math.isfinite(value) for value in position)
+                and -90 <= position[0] <= 90
+                and -180 <= position[1] <= 180
+            )
+            if position_available:
+                if position != self.last_gps:
+                    self.last_gps = position
+                    self.last_gps_ns = time.time_ns()
+                    self.stream.log("geo/vehicle", rr.GeoPoints(lat_lon=[position], colors=[255,45,55], radii=rr.Radius.ui_points(7)))
+                    if len(self.track) == 128:
+                        self.track = [self.track[-1]]
+                        self.block += 1
+                    self.track.append(position)
+                    if len(self.track) > 1:
+                        self.stream.log(f"geo/track/{self.block}", rr.GeoLineStrings(lat_lon=[self.track], colors=[100,190,250]))
+            elif self.last_gps is not None:
                 self.stream.log("geo/vehicle", rr.Clear(recursive=True))
-                if self.last_gps is not None:
-                    self.last_gps = None; self.last_gps_ns=None; self.track = []; self.block += 1
+                self.last_gps = None; self.last_gps_ns=None; self.track = []; self.block += 1
             if route == self.last_route: return
             self.last_route = [dict(point) for point in route]
             self.stream.log("geo/route", rr.Clear(recursive=True))
@@ -217,6 +315,7 @@ class SurveyorVisualization:
 
     def camera(self, jpeg, stamp):
         with self.lock:
+            if self.closed or not self.recorder.recording: return
             self._time(stamp)
             self.stream.log("camera/image", rr.EncodedImage(contents=jpeg, media_type="image/jpeg"))
 

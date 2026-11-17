@@ -90,11 +90,22 @@ interrupts the second outgoing control packet.
 
 ## Post-run analysis
 
-A reusable marimo notebook is available at `notebooks/recording_analysis.py`.
-Run `uv run --extra analysis marimo edit notebooks/recording_analysis.py`, then
-load a local RRD to browse annotations, inspect typed samples, filter events,
-plot and compare signals, and export Parquet. See `notebooks/README.md` for
-clock semantics and examples.
+Read-only marimo notebooks are available for each boat. They select recordings
+from that boat's log directory and read JSONL, MCAP, or RRD files:
+
+```sh
+uv run --extra analysis marimo edit notebooks/heron_recording_analysis.py
+uv run --extra analysis marimo edit notebooks/surveyor_recording_analysis.py
+```
+
+JSONL and MCAP recordings open as searchable tables. RRD recordings show the
+available field catalog and let you inspect samples on a selected timeline.
+The notebooks do not modify recording files.
+
+Surveyor sessions write `events.jsonl`, `events.mcap`, and `events.rrd` beside
+one another. Each JSONL line and MCAP message is one event. Telemetry events
+preserve the raw NMEA sentence and positional fields alongside named decoded
+values; the RRD provides typed per-field samples for tables and plots.
 
 ## Data layers
 

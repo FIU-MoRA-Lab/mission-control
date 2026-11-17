@@ -157,14 +157,47 @@ fn install_with(
             }
             return edit;
         };
-        if !edit {
-            return false;
-        }
-        let painter = ui.painter_at(response.rect);
+        // Keep the planned or SDK-uploaded route visible outside edit mode.
+        // Draw a translucent corridor with directional chevrons so route
+        // direction remains legible over the basemap.
         let screen: Vec<_> = points
             .iter()
             .map(|&(lat, lon)| projector.project(walkers::lat_lon(lat, lon)).to_pos2())
             .collect();
+        let painter = ui.painter_at(response.rect);
+        let route_color = egui::Color32::from_rgba_unmultiplied(40, 220, 210, 115);
+        for pair in screen.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            painter.line_segment([a, b], egui::Stroke::new(8.0, route_color));
+            painter.line_segment([a, b], egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(220, 255, 250, 210)));
+            let direction = b - a;
+            if direction.length_sq() > 1.0 {
+                let unit = direction.normalized();
+                let side = egui::vec2(-unit.y, unit.x);
+                let tip = a + direction * 0.62;
+                let back = tip - unit * 10.0;
+                let wing = 5.0;
+                painter.line_segment([back + side * wing, tip], egui::Stroke::new(2.0, route_color));
+                painter.line_segment([back - side * wing, tip], egui::Stroke::new(2.0, route_color));
+            }
+        }
+        let recovery = state["recovery_point"].as_object().and_then(|point| {
+            Some((point.get("lat")?.as_f64()?, point.get("lon")?.as_f64()?))
+        }).map(|(lat, lon)| projector.project(walkers::lat_lon(lat, lon)).to_pos2());
+        if let Some(position) = recovery {
+            painter.circle_stroke(position, 10.0, egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(90, 180, 255, 220)));
+            painter.text(position, egui::Align2::CENTER_CENTER, "R", egui::FontId::proportional(11.0), egui::Color32::WHITE);
+        }
+        if !edit {
+            for (index, position) in screen.iter().copied().enumerate() {
+                painter.circle_filled(position, 10.0, egui::Color32::from_rgb(255, 210, 65));
+                painter.text(position, egui::Align2::CENTER_CENTER, (index + 1).to_string(), egui::FontId::proportional(11.0), egui::Color32::BLACK);
+            }
+        }
+        if !edit {
+            return false;
+        }
         let nearest = |pos: egui::Pos2| {
             screen
                 .iter()

@@ -67,8 +67,8 @@ class MissionTests(unittest.TestCase):
     def call(self, action, **data):
         return self.backend.command(action, dict(id=self.control_id, **data))
 
-    def upload(self):
-        mission = self.call("route_upload", **route().to_dict())["mission"]
+    def upload(self, plan=None):
+        mission = self.call("route_upload", **(plan or route()).to_dict())["mission"]
         for _ in range(20):
             self.call("renew")
             self.backend._tick()
@@ -233,6 +233,131 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(self.backend.state()["mission"]["status"], "failed")
         self.assertIn("left waypoint mode", self.backend.state()["mission"]["reason"])
 
+    def test_final_station_keep_with_fresh_gps_inside_radius_completes(self):
+        identifier = self.upload()
+        self.position("2545.0000")
+        self.call("mission_start", mission_id=identifier, arrival_radius_m=3)
+        self.controller.accept_sentence(frame("PSEAD,W,0,0,0,,,1,1"))
+        self.position("2545.0000")
+        self.backend._tick()
+        self.assertEqual(self.backend.state()["mission"]["waypoints_reached"], 1)
+        # A newer fix 2.78 m from the final target and station-keeping status
+        # can arrive before the same mission tick, as on the observed boat.
+        self.position("2545.0585")
+        self.controller.accept_sentence(frame("PSEAD,R,0,0,0,,,1,1"))
+        self.backend._tick()
+        mission = self.backend.state()["mission"]
+        self.assertEqual(mission["status"], "completed")
+        self.assertAlmostEqual(mission["distance_to_next_m"], 2.78, places=2)
+        self.assertFalse(mission["completion_confirmed"])
+        self.assertFalse(self.backend.state()["stop_latched"])
+        self.assertEqual(self.transport.sent[-1], "PSEAC,L,0,0,0,")
+
+    def test_station_keep_before_final_waypoint_still_fails(self):
+        identifier = self.upload()
+        self.position("2544.0000")
+        self.call("mission_start", mission_id=identifier, arrival_radius_m=3)
+        self.controller.accept_sentence(frame("PSEAD,W,0,0,0,,,1,1"))
+        self.backend._tick()
+        self.position("2545.0000")
+        self.controller.accept_sentence(frame("PSEAD,R,0,0,0,,,1,1"))
+        self.backend._tick()
+        self.assertEqual(self.backend.state()["mission"]["status"], "failed")
+
+    def test_station_keep_far_from_final_waypoint_still_fails(self):
+        identifier = self.upload()
+        self.position("2545.0000")
+        self.call("mission_start", mission_id=identifier, arrival_radius_m=3)
+        self.controller.accept_sentence(frame("PSEAD,W,0,0,0,,,1,1"))
+        self.position("2545.0000")
+        self.backend._tick()
+        self.position("2545.0300")
+        self.controller.accept_sentence(frame("PSEAD,R,0,0,0,,,1,1"))
+        self.backend._tick()
+        self.assertEqual(self.backend.state()["mission"]["status"], "running")
+        for _ in range(26):
+            self.now += 0.21
+            self.call("renew")
+            self.position("2545.0300")
+            self.controller.accept_sentence(frame("PSEAD,R,0,0,0,,,1,1"))
+            self.backend._tick()
+            if self.backend.state()["mission"]["status"] == "failed":
+                break
+        self.assertEqual(self.backend.state()["mission"]["status"], "failed")
+        self.assertIn("was not confirmed within 5 s", self.backend.state()["mission"]["reason"])
+        self.assertTrue(self.backend.state()["stop_latched"])
+
+    def test_station_keep_without_new_gps_waits_instead_of_failing(self):
+        identifier = self.upload()
+        self.position("2545.0000")
+        self.call("mission_start", mission_id=identifier, arrival_radius_m=3)
+        self.controller.accept_sentence(frame("PSEAD,W,0,0,0,,,1,1"))
+        self.position("2545.0000")
+        self.backend._tick()
+        self.controller.accept_sentence(frame("PSEAD,R,0,0,0,,,1,1"))
+        self.backend._tick()
+        for _ in range(3):
+            self.now += 0.21
+            self.call("renew")
+            self.backend._tick()
+        self.assertEqual(self.backend.state()["mission"]["status"], "running")
+        self.assertEqual(self.backend.state()["mission"]["waypoints_reached"], 1)
+        self.assertFalse(self.backend.state()["stop_latched"])
+
+    def test_recorded_gps_before_station_keep_order_waits_for_confirmed_arrival(self):
+        # Last two actual GPS/status pairs from batch fcc4b7f0e1c34b59be20014e82f8880a.
+        target = Waypoint(25.75832, -80.37384)
+        identifier = self.upload(Route((target,), target, 30))
+        self.controller.accept_sentence(frame("GPGGA,205719.20,2545.5000424,N,08022.4271795,W,2"))
+        self.call("mission_start", mission_id=identifier, arrival_radius_m=3)
+        self.controller.accept_sentence(frame("PSEAD,W,255.5,28.0,2.7,THR_ON,,1,1"))
+        self.backend._tick()
+        self.controller.accept_sentence(frame("GPGGA,205720.20,2545.4998684,N,08022.4277921,W,2"))
+        self.backend._tick()  # GPS is consumed before the mode report arrives.
+        self.assertAlmostEqual(self.backend.state()["mission"]["distance_to_next_m"], 4.5256768)
+        self.controller.accept_sentence(frame("PSEAD,R,257.2,3.3,-3.3,THR_ON,,1,1"))
+        self.backend._tick()
+        self.assertEqual(self.backend.state()["mission"]["status"], "running")
+        self.assertEqual(self.backend.state()["mission"]["waypoints_reached"], 0)
+        self.assertNotIn("PSEAC,T,0,0,0,", self.transport.sent)
+        # A subsequent synthetic fix confirms arrival; R alone never did.
+        self.controller.accept_sentence(frame("GPGGA,205721.20,2545.4996,N,08022.4290,W,2"))
+        self.backend._tick()
+        mission = self.backend.state()["mission"]
+        self.assertEqual(mission["status"], "completed")
+        self.assertLess(mission["distance_to_next_m"], 3)
+        self.assertEqual(self.transport.sent[-1], "PSEAC,L,0,0,0,")
+
+    def test_gps_loss_during_final_confirmation_still_fails(self):
+        identifier = self.upload()
+        self.position("2545.0000")
+        self.call("mission_start", mission_id=identifier, arrival_radius_m=3)
+        self.controller.accept_sentence(frame("PSEAD,W,0,0,0,,,1,1"))
+        self.position("2545.0000")
+        self.backend._tick()
+        self.controller.accept_sentence(frame("PSEAD,R,0,0,0,,,1,1"))
+        self.backend._tick()
+        self.controller.accept_sentence(NO_FIX)
+        self.backend._tick()
+        self.assertEqual(self.backend.state()["mission"]["status"], "failed")
+        self.assertTrue(self.backend.state()["stop_latched"])
+
+    def test_recorded_arrival_passes_only_with_explicit_five_metre_radius(self):
+        target = Waypoint(25.75832, -80.37384)
+        identifier = self.upload(Route((target,), target, 30))
+        self.controller.accept_sentence(frame("GPGGA,205719.20,2545.5000424,N,08022.4271795,W,2"))
+        self.call("mission_start", mission_id=identifier, arrival_radius_m=5)
+        self.controller.accept_sentence(frame("PSEAD,W,255.5,28.0,2.7,THR_ON,,1,1"))
+        self.backend._tick()
+        self.controller.accept_sentence(frame("GPGGA,205720.20,2545.4998684,N,08022.4277921,W,2"))
+        self.backend._tick()
+        self.controller.accept_sentence(frame("PSEAD,R,257.2,3.3,-3.3,THR_ON,,1,1"))
+        self.backend._tick()
+        mission = self.backend.state()["mission"]
+        self.assertEqual(mission["status"], "completed")
+        self.assertAlmostEqual(mission["distance_to_next_m"], 4.5256768)
+        self.assertFalse(self.backend.state()["stop_latched"])
+
     def test_execution_timeout_requests_standby(self):
         identifier = self.upload()
         self.position("2544.0000")
@@ -258,6 +383,16 @@ class MissionTests(unittest.TestCase):
 
 
 class MissionSdkTests(unittest.TestCase):
+    def test_terminal_failure_does_not_attempt_redundant_cancellation(self):
+        control = Mock(lease_s=0.75)
+        control.client.state.return_value = {"mission": {
+            "id": "specific-mission", "status": "failed", "reason": "left waypoint mode"}}
+        mission = Mission(control, {"id": "specific-mission"})
+        with self.assertRaisesRegex(RuntimeError, "left waypoint mode") as caught:
+            mission.wait_until_finished()
+        control._call.assert_not_called()
+        self.assertFalse(getattr(caught.exception, "__notes__", []))
+
     def test_wait_timeout_cancels_only_its_mission(self):
         control = Mock(lease_s=0.75)
         control.client.state.return_value = {"mission": {"id": "specific-mission", "status": "uploading"}}

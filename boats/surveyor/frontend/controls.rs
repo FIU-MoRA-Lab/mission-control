@@ -20,7 +20,7 @@ impl MissionControl {
         });
         ui.small("Reported mode comes from boat telemetry; sending a command does not confirm acceptance.");
         ui.small("Left stick Y: thrust · right stick X: differential thrust");
-        ui.small("Axes use the same normalization as Heron; Surveyor caps each command at ±70%.");
+        ui.small("Axes use the same normalization as Heron; command range is ±100%.");
         for (field, label) in [
             ("low_level_fault_codes", "Boat fault codes"),
             ("supervisory_fault_codes", "Supervisory fault codes"),
@@ -63,63 +63,85 @@ impl MissionControl {
             self.surveyor_power_control(ui, device, enabled);
         }
         ui.strong("Control modes");
+        let reported_mode = self.state["mode"].as_str().unwrap_or("Unknown");
+        let mut selected = match reported_mode {
+            "Standby" => "standby",
+            "Thruster" => "thruster",
+            "Heading" => "heading",
+            "Speed" => "speed",
+            "Station Keep" => "station_keep",
+            "Waypoint" => "waypoint",
+            "Go To ERP" => "erp",
+            "Compass Cal" => "compass_cal",
+            "Autopilot" => "hypack",
+            _ => "",
+        }.to_owned();
+        let previous = selected.clone();
         ui.add_enabled_ui(self.ready, |ui| {
-            if ui.button("STANDBY").clicked() {
-                self.pause();
-                self.command("ui_mode", json!({"mode":"standby"}));
-            }
-        });
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (label, mode) in [
-                    ("Stn Keep", "station_keep"),
-                    ("HYPACK", "hypack"),
-                    ("Waypoint", "waypoint"),
-                    ("Go to ERP", "erp"),
-                ] {
-                    if ui.add_enabled(self.flag("gps_ready"), egui::Button::new(label)).clicked() {
-                        self.pause(); self.command("ui_mode", json!({"mode":mode}));
+            egui::ComboBox::from_label("Select control mode")
+                .selected_text(if selected.is_empty() { "Choose a mode" } else { match selected.as_str() {
+                    "standby" => "Standby", "thruster" => "Thruster", "heading" => "Heading",
+                    "speed" => "Speed", "station_keep" => "Station Keep", "hypack" => "HYPACK",
+                    "waypoint" => "Waypoint", "erp" => "Go to ERP", "compass_cal" => "Compass calibration",
+                    _ => "Choose a mode",
+                }})
+                .show_ui(ui, |ui| {
+                    for (value, label, detail) in [
+                        ("standby", "Standby", "Zero targets; leave control inactive."),
+                        ("thruster", "Thruster", "Direct thrust; joystick control is available."),
+                        ("heading", "Heading", "Hold a magnetic heading at the reported thrust."),
+                        ("speed", "Speed", "Follow speed and heading using GPS."),
+                        ("station_keep", "Station Keep", "Hold position using GPS."),
+                        ("hypack", "HYPACK", "Accept navigation from an external HYPACK feed."),
+                        ("waypoint", "Waypoint", "Run the route stored onboard."),
+                        ("erp", "Go to ERP", "Navigate to the emergency recovery point."),
+                        ("compass_cal", "Compass calibration", "Start onboard compass calibration."),
+                    ] {
+                        ui.vertical(|ui| {
+                            ui.selectable_value(&mut selected, value.to_owned(), label);
+                            ui.small(detail);
+                        });
                     }
+                });
+        });
+        let heading_thrust = self.state["values"]["thrust_pct"].as_f64()
+            .filter(|value| (0.0..=100.0).contains(value))
+            .map(|value| value.round() as i32);
+        if selected != previous {
+            match selected.as_str() {
+                "standby" => { self.pause(); self.command("ui_mode", json!({"mode":"standby"})); }
+                "thruster" if enabled => { self.pause(); self.command("ui_thruster", json!({"thrust":0,"thrust_diff":0})); }
+                "heading" if enabled && heading_thrust.is_some() => {
+                    let thrust = heading_thrust.unwrap_or(0);
+                    self.pause(); self.command("ui_heading", json!({"thrust":thrust,"degrees":self.surveyor_heading}));
                 }
-            });
-            ui.small("Waypoint runs the route stored onboard. HYPACK requires an external navigation feed.");
-            if ui.button("Cmpss. Cal").on_hover_text("Start the onboard compass calibration mode.").clicked() {
-                self.pause();
-                self.command("ui_mode", json!({"mode":"compass_cal"}));
+                "speed" if enabled && self.flag("gps_ready") => {
+                    self.pause(); self.command("ui_speed", json!({"speed_knots":self.surveyor_speed_knots,"degrees":self.surveyor_heading}));
+                }
+                mode @ ("station_keep" | "hypack" | "waypoint" | "erp" | "compass_cal") if enabled => {
+                    self.pause(); self.command("ui_mode", json!({"mode":mode}));
+                }
+                _ => {}
             }
-            ui.separator();
-            if ui.button("Thruster").on_hover_text("Select direct thrust mode at zero thrust; enable the joystick to drive.").clicked() {
-                self.pause();
-                self.command("ui_thruster", json!({
-                    "thrust": 0,
-                    "thrust_diff": 0,
-                }));
-            }
+        }
+        let description = match selected.as_str() {
+            "standby" => "Standby: send zero targets and leave control inactive.",
+            "thruster" => "Thruster: direct thrust; enable the joystick to drive.",
+            "heading" if heading_thrust.is_some() => "Heading: hold the selected magnetic heading using the reported thrust.",
+            "heading" => "Heading needs a reported thrust between 0 and 100%. Select Thruster for neutral first.",
+            "speed" => "Speed: follow the selected speed and magnetic heading; requires GPS.",
+            "station_keep" => "Station Keep: hold position using GPS.",
+            "hypack" => "HYPACK: accept navigation commands from an external HYPACK feed.",
+            "waypoint" => "Waypoint: run the route already stored onboard.",
+            "erp" => "Go to ERP: navigate to the vessel's emergency recovery point.",
+            "compass_cal" => "Compass calibration: start the onboard compass calibration routine.",
+            _ => "Choose a mode to see what it does.",
+        };
+        ui.small(description);
+        ui.add_enabled_ui(enabled, |ui| {
             ui.add(egui::Slider::new(&mut self.surveyor_heading, 0..=360).text("Magnetic heading °"));
-            let heading_thrust = self.state["values"]["thrust_pct"].as_f64()
-                .filter(|value| (0.0..=70.0).contains(value))
-                .map(|value| value.round() as i32);
-            if ui.add_enabled(heading_thrust.is_some(), egui::Button::new("Heading"))
-                .on_hover_text("Uses the boat's reported forward thrust, rounded to a whole percent.")
-                .on_disabled_hover_text("Heading requires reported thrust between 0 and 70%. Select Thruster to request neutral first.")
-                .clicked() {
-                self.pause();
-                self.command("ui_heading", json!({
-                    "thrust": heading_thrust.unwrap_or(0),
-                    "degrees": self.surveyor_heading,
-                }));
-            }
             ui.add(egui::Slider::new(&mut self.surveyor_speed_knots, 0.0..=7.5)
                 .text("Speed (knots)"));
-            if ui.add_enabled(self.flag("gps_ready"), egui::Button::new("Speed"))
-                .on_hover_text("Uses the magnetic heading above and speed over ground in knots.")
-                .clicked() {
-                self.pause();
-                self.command("ui_speed", json!({
-                    "speed_knots": self.surveyor_speed_knots,
-                    "degrees": self.surveyor_heading,
-                }));
-            }
             ui.separator();
             let toggle = ui.checkbox(&mut self.manual, "Enable joystick");
             if toggle.changed() {

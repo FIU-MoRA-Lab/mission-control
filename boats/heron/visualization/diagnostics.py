@@ -21,6 +21,7 @@ FIELDS = {
     "state/auto": ("AUTO mode", "0/1", "HEARTBEAT custom mode decoded using the vehicle type."),
     "state/hold": ("HOLD mode", "0/1", "HEARTBEAT custom mode decoded using the vehicle type."),
     "state/system_status": ("Vehicle system status", "enum", "HEARTBEAT.system_status; MAV_STATE enum."),
+    "state/leak_detected": ("Navigator leak detected", "0/1", "Navigator leak input reported by the ArduPilot Lua monitor through LEAK_PIN=0/1 or LEAK_STATE=WET/DRY STATUSTEXT messages."),
     "state/input_active": ("Manual input enabled", "0/1", "Recorded JOYSTICK.active; local input state."),
     "state/joystick_connected": ("Joystick connected", "0/1", "Recorded JOYSTICK.connected; local input state."),
     "state/unhealthy_sensors": ("Unhealthy enabled sensors", "count", "SYS_STATUS present & enabled & ~health bitmask, counted by bit."),
@@ -131,6 +132,9 @@ class RecordDiagnostics:
                 text = data.get("text")
                 severity = data.get("severity")
                 if isinstance(text, str) and text:
+                    leak_state = text.strip()
+                    if leak_state in {"LEAK_STATE=WET", "LEAK_STATE=DRY", "LEAK_PIN=0", "LEAK_PIN=1"}:
+                        values[f"{STATE_ROOT}/leak_detected"] = int(leak_state.endswith(("WET", "=1")))
                     level = "ERROR" if isinstance(severity, int) and severity <= 3 else "WARN" if severity == 4 else "INFO"
                     # Preserve long-message chunks explicitly instead of silently joining gaps.
                     chunk = f" [id {data['id']}, chunk {data.get('chunk_seq', 0)}]" if data.get("id") else ""

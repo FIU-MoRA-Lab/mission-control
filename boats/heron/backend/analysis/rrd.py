@@ -157,7 +157,7 @@ def load_rrd(filename: str | Path, *, recording_id: str | None = None,
                                 protocol_type=annotation.get("protocol_type", description.get("data_type", "")),
                                 unit=annotation.get("unit", description.get("unit", "")),
                                 enum=annotation.get("enum", description.get("enum", "")),
-                                description=description.get("description", ""),
+                                description=annotation.get("description", description.get("description", "")),
                                 storage="typed" if complete else "legacy scalar",
                                 samples=len(rows), nulls=sum(row["state"] == "null" for row in rows),
                                 nonfinite=sum(row["state"] in {"nan", "+inf", "-inf"} for row in rows)))

@@ -208,18 +208,18 @@ class SurveyorController:
         """Send a documented power command; never infer physical power from a write.
 
         Sensor commands preserve the active motion watchdog and GPS requirement.
-        Thrusters OFF also requests standby and latches the software stop.
-        Thrusters ON starts in standby, so old motion targets cannot resume.
+        Thrusters OFF requests standby and clears the motion lease without
+        latching the emergency stop. Thrusters ON starts in standby, so old
+        motion targets cannot resume.
         """
         body = power_body(device, enabled, standby=device == "thrusters")
         with self._commands:
             with self._lock:
-                if device == "thrusters" and enabled and self._control_until is not None:
-                    raise RuntimeError("Select standby before enabling thruster power")
+                needs_standby = device == "thrusters" and enabled and self._control_until is not None
                 if device == "gps" and not enabled and self._control_until is not None and self._needs_gps:
                     raise RuntimeError("Stop navigation before turning GPS power off")
-                if device == "thrusters" and not enabled:
-                    self._stop_latched = True
+            if needs_standby:
+                self.set_standby_mode()
             result = self._send(body, stop=device == "thrusters" and not enabled,
                                 preserve_control=device != "thrusters")
             with self._lock:
@@ -254,10 +254,15 @@ class SurveyorController:
                     raise RuntimeError("No active control lease; issue a new command after resetting any stop")
                 self._control_until = self._clock() + self.control_lease
 
-    def stop(self):
+    def stop(self, reason="operator_global_stop"):
+        """Latch the emergency stop and repeatedly command zero thrust."""
         with self._commands:
+            self._record("stop_requested", reason=reason)
             with self._lock:
                 self._stop_latched = True
+            for _ in range(5):
+                self._send("PSEAC,T,0,0,0,", stop=True)
+            # Finish in standby so no onboard direct-thrust mode remains active.
             return self.set_standby_mode()
 
     def reset_stop(self):
@@ -296,7 +301,7 @@ class SurveyorController:
                 return
             try:
                 if self._control_until is not None and self._connected:
-                    self.stop()
+                    self.stop(reason="shutdown_with_active_motion")
             finally:
                 self.transport.close()
                 with self._lock:
