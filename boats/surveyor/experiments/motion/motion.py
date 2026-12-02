@@ -224,7 +224,7 @@ def _run_spin(mc, control, center, throttle, timeout, seconds, thrust_diff, radi
 
 
 def _run_acceleration_and_recover(mc, control, waypoints, recovery, return_throttle, timeout, arrival_radius_m):
-    from boats.surveyor.experiments._acceleration import run_acceleration
+    from boats.surveyor.experiments.motion._acceleration import run_acceleration
     _navigate_to_waypoint(mc, control, waypoints[0], return_throttle, timeout,
                           skip_if_arrived=True, arrival_radius_m=arrival_radius_m)
     print("Waiting 5 seconds at waypoint 1 with thrust neutral", flush=True)
@@ -290,7 +290,7 @@ def run(name, route_file=None, timeout=600, seconds=10, thrust_diff=50, spin_rad
         if not state.get("gps_ready"):
             raise RuntimeError("A fresh GPS fix is required before starting a GPS experiment")
         if name == "acceleration":
-            from boats.surveyor.experiments._acceleration import feedback
+            from boats.surveyor.experiments.motion._acceleration import feedback
             feedback(state, _gps_position_from_state)
         with (mc.recording_batch(name) as batch,
               mc.control(label=f"GPS experiment: {name}") as control):

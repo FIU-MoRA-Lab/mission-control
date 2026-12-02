@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from boats.surveyor.experiments import motion, _acceleration as acceleration
+from boats.surveyor.experiments.motion import motion, _acceleration as acceleration
 
 
 class AccelerationTests(unittest.TestCase):

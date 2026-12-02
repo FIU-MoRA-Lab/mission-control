@@ -315,7 +315,7 @@ With the Surveyor workspace open, run the complete live mission template from a
 second terminal:
 
 ```sh
-uv run python boats/surveyor/experiments/waypoint_mission_template.py
+uv run python boats/surveyor/experiments/motion/waypoint_mission_template.py
 ```
 
 Edit its ordered `Waypoint` coordinates, recovery point, and `throttle_pct`
@@ -324,7 +324,7 @@ map displays a translucent directional path, numbered waypoints, and the
 recovery point. Uploading prepares the route; `mission.start()` requests
 waypoint mode and starts motion. Surveyor route missions use throttle percent,
 not a target speed in m/s. The complete editable example is
-[`waypoint_mission_template.py`](experiments/waypoint_mission_template.py).
+[`waypoint_mission_template.py`](experiments/motion/waypoint_mission_template.py).
 
 The map's **Load route** picker accepts JSON, GeoJSON, and CSV. GeoJSON path
 coordinates are read in longitude/latitude order; CSV needs a header with
@@ -627,22 +627,22 @@ the Surveyor workspace after updating the backend to enable the batch API.
 uv run mission-control --boat surveyor
 
 # Terminal 2: choose one experiment; wait for recovery before running another.
-uv run python -m boats.surveyor.experiments.motion --list
-uv run python -m boats.surveyor.experiments.motion acceleration --arrival-radius-m 5
-uv run python -m boats.surveyor.experiments.motion straight-25
-uv run python -m boats.surveyor.experiments.motion straight-50
-uv run python -m boats.surveyor.experiments.motion straight-75
-uv run python -m boats.surveyor.experiments.motion straight-100
+uv run python -m boats.surveyor.experiments.motion.motion --list
+uv run python -m boats.surveyor.experiments.motion.motion acceleration --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion straight-25
+uv run python -m boats.surveyor.experiments.motion.motion straight-50
+uv run python -m boats.surveyor.experiments.motion.motion straight-75
+uv run python -m boats.surveyor.experiments.motion.motion straight-100
 # Or automatically run all four thrust levels with recovery between them:
-uv run python -m boats.surveyor.experiments.motion thrust-ramp
-uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 25 --arrival-radius-m 5
-uv run python -m boats.surveyor.experiments.motion spin --seconds 10
-uv run python -m boats.surveyor.experiments.motion spin --seconds 10 --thrust-diff 25
-uv run python -m boats.surveyor.experiments.motion spin --seconds 10 --thrust-diff -75
+uv run python -m boats.surveyor.experiments.motion.motion thrust-ramp
+uv run python -m boats.surveyor.experiments.motion.motion gps-zigzag --thrust-pct 25 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion spin --seconds 10
+uv run python -m boats.surveyor.experiments.motion.motion spin --seconds 10 --thrust-diff 25
+uv run python -m boats.surveyor.experiments.motion.motion spin --seconds 10 --thrust-diff -75
 ```
 
-The default [`corridor.json`](experiments/corridor.json), [`zigzag.json`](experiments/zigzag.json),
-and [`loop.json`](experiments/loop.json) routes all lie in the north end of the
+The default [`corridor.json`](experiments/motion/corridor.json), [`zigzag.json`](experiments/motion/zigzag.json),
+and [`loop.json`](experiments/motion/loop.json) routes all lie in the north end of the
 lake, inside the shoreline safety buffer and outside fountain exclusion radii. Each route segment
 and recovery path is checked against the lake safety geometry before upload.
 Route experiments automatically navigate to waypoint 1 if the boat is more than
@@ -685,7 +685,7 @@ approach, outbound route, pre-run position checks and recovery. It defaults to
 3 m and is never automatically widened. For a 5 m arrival tolerance:
 
 ```sh
-uv run python -m boats.surveyor.experiments.motion straight-25 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion straight-25 --arrival-radius-m 5
 ```
 
 For spin, the drift radius must exceed the chosen arrival tolerance, and the
@@ -712,10 +712,10 @@ configured thrust. Every run retains automatic batch recording, both five-second
 neutral pauses, and recovery to waypoint 1. Run thrust levels independently:
 
 ```sh
-uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 25 --arrival-radius-m 5
-uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 50 --arrival-radius-m 5
-uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 75 --arrival-radius-m 5
-uv run python -m boats.surveyor.experiments.motion gps-zigzag --thrust-pct 100 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion gps-zigzag --thrust-pct 25 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion gps-zigzag --thrust-pct 50 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion gps-zigzag --thrust-pct 75 --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion gps-zigzag --thrust-pct 100 --arrival-radius-m 5
 ```
 
 `thrust-ramp` repeats the **entire route** at 25%, returns to waypoint 1, repeats
@@ -724,7 +724,7 @@ This is the stepped sequence. For the single-run midpoint ramp, use
 **`acceleration`**:
 
 ```sh
-uv run python -m boats.surveyor.experiments.motion acceleration --arrival-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion acceleration --arrival-radius-m 5
 ```
 
 Acceleration approaches waypoint 1, pauses neutral for five seconds, corrects
@@ -766,7 +766,7 @@ Forward thrust remains zero; changing the sign requests the opposite spin
 direction. Run each differential separately, for example 25, 50, 75, 100,
 then -25, -50, -75, -100. Each spin ends with neutral and standby.
 
-Spin uses its own [`spin.json`](experiments/spin.json) waypoint:
+Spin uses its own [`spin.json`](experiments/motion/spin.json) waypoint:
 **25.75832, -80.373675**, in the northern middle of the lake, north of the
 fountains. It requires fresh GPS and automatically navigates to that waypoint
 at 30% route thrust, waits five seconds with neutral thrust, spins, waits five
@@ -788,7 +788,7 @@ or subsequent spin. On successful completion, the return uses fresh GPS and a
 validated segment from the boat's actual position.
 
 ```sh
-uv run python -m boats.surveyor.experiments.motion spin --seconds 10 --thrust-diff 25 --spin-radius-m 5
+uv run python -m boats.surveyor.experiments.motion.motion spin --seconds 10 --thrust-diff 25 --spin-radius-m 5
 ```
 
 This is a GPS drift monitor, not active position holding or collision avoidance.

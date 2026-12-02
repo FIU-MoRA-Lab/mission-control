@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
-from boats.surveyor.experiments import motion
+from boats.surveyor.experiments.motion import motion
 
 
 class MotionExperimentTests(unittest.TestCase):
