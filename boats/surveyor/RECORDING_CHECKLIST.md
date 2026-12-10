@@ -26,13 +26,22 @@ command metadata matters, and RRD for querying, plotting, or tabular analysis.
 | Battery / power | Yes: PSEAB battery voltage, charge/fuel remaining, current, temperature, charge used, and port/starboard/system/thruster/bilge currents when supplied. | Yes: typed, named PSEAB fields with nulls retained. | The controller reference does not specify units for these values; check the vessel firmware documentation before assigning units. |
 | Motor / thruster status | Yes: PSEAD mode/targets, PSEAB current fields, PSEAE analog/digital I/O, and PSEAF/PSEAG fault codes. | Yes: typed PSEAB/PSEAE values and decoded PSEAD/fault fields. | Current and I/O state are reported telemetry; no RPM or independent physical-thrust confirmation is available. Fault-code meanings remain vendor-specific. |
 | Network connection status | Yes: connected/disconnected events, errors, and control-expiry reasons. | Event text and connection lifecycle. | No packet-loss, signal-strength, or detailed link-quality telemetry is currently recorded. |
-| Raw NMEA messages | Yes: complete valid sentence; invalid sentences are recorded with the validation error. | Not copied as raw text into new RRD recordings. | RRD contains decoded columns for analysis; JSONL/MCAP retain the original sentence and richer event metadata. |
+| Raw NMEA messages | Yes: complete valid sentence; invalid sentences are recorded with the validation error. | Yes: raw sentence text alongside decoded fields. | Main operator and native device feeds are separate sources. |
+| Native device feeds | Yes: exact low-level controller, GPS, thruster, IMU, battery and RC byte streams, with source, connection ID, byte offset and receive timestamps. | Yes: binary payloads and decoded native controller/GPS/RC fields under `/surveyor/native/`. | No downsampling. GPS GGA/VTG, RC PSEAJ and controller PSEAA were measured at 10 Hz; native controller PSEAB/PSEAD/PSEAE/PSEAF at 2 Hz. Binary buses are preserved without guessing their protocol fields. |
 | Wind / current / weather | Only if an enabled sensor source explicitly supplies such readings. | Sensor samples are typed when supplied. | No wind/current/weather source is currently configured or decoded for Surveyor. |
 | Camera / lidar / EXO2 samples | Yes when the corresponding sensor is enabled and available; camera frames reference saved JPEGs. | Sensor samples and camera timeline; RRD does not embed JPEG bytes. | Sensor outages are recorded as status/errors; availability is not guaranteed. |
 
 ## Completeness checks
 
 - Confirm all three recording files finalized and `recording_error` is empty.
+- Check `telemetry_sources` for each expected device's connected status, byte
+  count and recent receive age. Missing/disconnected feeds are recording gaps.
+- Use `native_telemetry` with `source="gps"` for native-rate GPS analysis;
+  operator `telemetry` remains at approximately 1 Hz. Raw TCP chunk counts are
+  not sensor sample counts. Reconstruct bytes separately for each connection ID.
+- Use `native_telemetry` with `source="controller"` for controller messages
+  before operator-port forwarding: PSEAA at 10 Hz and PSEAB/PSEAD/PSEAE/PSEAF
+  at approximately 2 Hz in live verification.
 - Confirm telemetry events include the expected sentence types for the run, such
   as PSEAA, PSEAB, PSEAD, PSEAE, GGA, and VTG. Vendor sensor/configuration
   sentences are also retained as typed position-based fields when undocumented.

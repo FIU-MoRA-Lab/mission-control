@@ -7,9 +7,9 @@ exclusive control lease and motion watchdog.
 import math
 import time
 
-from boats.heron.backend.control.planning import Waypoint as AreaWaypoint
-from boats.heron.backend.mapping.constraints import OperatingArea, projection, xy
-from boats.heron.backend.mapping.lake import LakeSafetyGeometry
+from boats.bluerobotics.backend.control.planning import Waypoint as AreaWaypoint
+from boats.bluerobotics.backend.mapping.constraints import OperatingArea, projection, xy
+from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
 
 
 TRACKING_LIMIT_M = 5.0
@@ -127,7 +127,7 @@ def run_acceleration(mc, control, end, recovery, timeout, arrival_radius_m, *, p
                     aligned_since = None
                 if not alignment_sent:
                     alignment_status_ns = status_ns
-                control.set_heading_mode(0, round(desired) % 360)
+                control.set(thrust_pct=0, heading_deg=round(desired) % 360)
                 alignment_sent = True
             else:
                 p = xy(position, reference)
@@ -145,10 +145,10 @@ def run_acceleration(mc, control, end, recovery, timeout, arrival_radius_m, *, p
                 lookahead = min(1.0, progress + 5 / length)
                 aim = (route_vector[0] * lookahead - p[0], route_vector[1] * lookahead - p[1])
                 desired = (math.degrees(math.atan2(aim[0], aim[1])) + offset) % 360
-                control.set_heading_mode(thrust, round(desired) % 360)
+                control.set(thrust_pct=thrust, heading_deg=round(desired) % 360)
             time.sleep(min(period, max(0, deadline - time.monotonic())))
     finally:
         try:
-            control.set_thruster_mode(0, 0)
+            control.set(thrust_pct=0)
         finally:
-            control.set_standby_mode()
+            control.stop()

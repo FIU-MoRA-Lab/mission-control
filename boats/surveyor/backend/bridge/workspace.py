@@ -8,17 +8,17 @@ import time
 import uuid
 
 from backend.bridge.validation import coordinates, file_path, number
-from boats.heron.backend.input.joystick import JoystickReader
-from boats.heron.backend.mapping.lake import LakeSafetyGeometry
+from boats.bluerobotics.backend.input.joystick import JoystickReader
+from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
+from ..control_timing import DEFAULT_CONTROL_PERIOD_S
+from ..navigation import navigation_state
 from ..controller.missions import Route, Waypoint
 from ..sensor_service import SensorService
 from ..visualization import SurveyorVisualization, chart_presets, descriptor
 from .runtime import SurveyorBackend
 
 
-# Sample the latest HID state at 50 Hz. This is independent of UI polling,
-# rendering, and the 20 Hz input-recording cadence; no target queue is replayed.
-MANUAL_CONTROL_PERIOD = 0.02
+MANUAL_CONTROL_PERIOD = DEFAULT_CONTROL_PERIOD_S
 
 
 class SurveyorWorkspace(SurveyorBackend):
@@ -126,8 +126,8 @@ class SurveyorWorkspace(SurveyorBackend):
                             elif mission["status"] in {"failed", "cancelled"}: self._auto_start = None
                 if self.joystick_state()["connected"] and time.monotonic()-self._last_input_record >= .05:
                     with self._input_lock:
-                        self.controller.recorder.record("joystick", **self._sample[3], active=self._manual_active,
-                                                        requested_throttle=self._sample[0]/10, requested_difference=self._sample[1]/10)
+                        self.controller._record("joystick", **self._sample[3], active=self._manual_active,
+                                                requested_throttle=self._sample[0]/10, requested_difference=self._sample[1]/10)
                     self._last_input_record=time.monotonic()
             except Exception as exc:
                 self._workspace_error = str(exc)
@@ -141,7 +141,7 @@ class SurveyorWorkspace(SurveyorBackend):
         while not self._stop_ui.wait(.1):
             try:
                 with self._lock:
-                    state = super().state()
+                    state = navigation_state(super().state())
                     route = list(self._waypoints)
                 self.visualization.snapshot(state, route)
                 if self.sensors:
@@ -161,7 +161,7 @@ class SurveyorWorkspace(SurveyorBackend):
 
     def state(self, refresh_ui=True):
         with self._lock:
-            state = super().state()
+            state = navigation_state(super().state())
             if refresh_ui: self._last_ui = time.monotonic()
             values = state["values"]
             position_messages = [

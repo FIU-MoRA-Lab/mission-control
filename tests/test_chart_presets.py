@@ -8,15 +8,15 @@ from unittest.mock import Mock
 import rerun as rr
 from rerun.chunk import RrdReader
 from mcap.writer import Writer
-from boats.heron.backend.logger.session_recorder import SessionRecorder
-from boats.heron.visualization.diagnostics import RecordDiagnostics, chart_fields, control_values, diagnostic_catalog
-from boats.heron.visualization.presets import PRESETS, preset_fields, raw
-from boats.heron.visualization.schema import field_catalog
-from boats.heron.visualization.blueprint import blueprint
-from boats.heron.visualization.replay import export_mcap
-from boats.heron.visualization.rrd import open_rrd
-from boats.heron.backend.recordings.mcap_reader import load_recording
-from boats.heron.visualization.live import RerunTelemetry
+from boats.bluerobotics.backend.logger.session_recorder import SessionRecorder
+from boats.bluerobotics.visualization.diagnostics import RecordDiagnostics, chart_fields, control_values, diagnostic_catalog
+from boats.bluerobotics.visualization.presets import PRESETS, preset_fields, raw
+from boats.bluerobotics.visualization.schema import field_catalog
+from boats.bluerobotics.visualization.blueprint import blueprint
+from boats.bluerobotics.visualization.replay import export_mcap
+from boats.bluerobotics.visualization.rrd import open_rrd
+from boats.bluerobotics.backend.recordings.mcap_reader import load_recording
+from boats.bluerobotics.visualization.live import RerunTelemetry
 
 
 def chunks(path):

@@ -90,7 +90,7 @@ def load_recording(filename):
         return pl.from_dicts(rows, infer_schema_length=None, strict=False) if rows else pl.DataFrame(), None
 
     if path.suffix == ".rrd":
-        from boats.heron.backend.analysis.rrd import load_rrd
+        from boats.bluerobotics.backend.analysis.rrd import load_rrd
 
         run = load_rrd(path)
         return run.catalog, run

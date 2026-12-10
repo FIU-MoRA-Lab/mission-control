@@ -5,11 +5,10 @@ import math
 from pathlib import Path
 import time
 
-from boats.surveyor.backend.controller.missions import Route, Waypoint
-from boats.surveyor.backend.sdk import MissionControl
-from boats.heron.backend.mapping.constraints import OperatingArea
-from boats.heron.backend.mapping.lake import LakeSafetyGeometry
-from boats.heron.backend.control.planning import Waypoint as AreaWaypoint
+from boats.surveyor.backend.sdk import MissionControl, Route, Waypoint
+from boats.bluerobotics.backend.mapping.constraints import OperatingArea
+from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
+from boats.bluerobotics.backend.control.planning import Waypoint as AreaWaypoint
 
 DEFAULT_ROUTE = Path(__file__).with_name("corridor.json")
 DEFAULT_ZIGZAG = Path(__file__).with_name("zigzag.json")
@@ -101,7 +100,7 @@ def _run_route(mc, control, route, start, timeout, arrival_radius_m=ARRIVAL_RADI
 
 def _pause_neutral(control, check=None):
     """Wait five seconds in standby while keeping the control lease alive."""
-    control.set_standby_mode()
+    control.stop()
     deadline = time.monotonic() + 5
     while True:
         if check is not None:
@@ -155,13 +154,13 @@ def _spin(mc, control, center, radius, seconds, thrust_diff=50):
     try:
         while time.monotonic() < deadline:
             _check_spin_position(mc, center, radius)
-            control.set_thruster_mode(0, thrust_diff)
+            control.set(thrust_pct=0, thrust_diff_pct=thrust_diff)
             time.sleep(min(0.2, max(0, deadline - time.monotonic())))
     finally:
         try:
-            control.set_thruster_mode(0, 0)
+            control.set(thrust_pct=0)
         finally:
-            control.set_standby_mode()
+            control.stop()
 
 
 def _check_spin_position(mc, center, radius):
@@ -283,7 +282,7 @@ def run(name, route_file=None, timeout=600, seconds=10, thrust_diff=50, spin_rad
     if name == "gps-zigzag" and len(waypoints) < 3:
         raise ValueError("A GPS zigzag needs at least three ordered waypoints")
 
-    with MissionControl() as mc:
+    with MissionControl.connect() as mc:
         state = mc.state()
         if not state.get("commands_enabled"):
             raise RuntimeError("Surveyor backend is read-only; restart it with commands enabled")

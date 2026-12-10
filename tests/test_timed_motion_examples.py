@@ -5,19 +5,19 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from boats.heron.backend.batch import discover, with_seconds, main
-from boats.heron.backend.controller.runtime import ControllerRuntime
-from boats.heron.backend.controller.vehicle_control import VehicleController
-from boats.heron.paths import ROOT
+from boats.bluerobotics.backend.batch import discover, with_seconds, main
+from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.paths import ROOT
 
 
 class TimedMotionTests(unittest.TestCase):
     def setUp(self):
         self.now = time.monotonic()
-        clock = patch("boats.heron.backend.control.service.time.monotonic", side_effect=lambda: self.now)
+        clock = patch("boats.bluerobotics.backend.control.service.time.monotonic", side_effect=lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
-        with patch("boats.heron.backend.mavlink.transport.SessionRecorder"):
+        with patch("boats.bluerobotics.backend.mavlink.transport.SessionRecorder"):
             self.vehicle = VehicleController()
         self.vehicle.connected = True
         self.vehicle.mode_str = self.vehicle._confirmed_mode = "MANUAL"
@@ -29,7 +29,7 @@ class TimedMotionTests(unittest.TestCase):
         self.transport = patch.object(self.vehicle.transport, "send")
         self.send = self.transport.start()
         self.addCleanup(self.transport.stop)
-        self.entries = discover([ROOT / "boats/heron/experiments/motion_timed"])
+        self.entries = discover([ROOT / "boats/bluerobotics/experiments/motion_timed"])
 
     def tearDown(self):
         self.service.takeover("Test cleanup")
@@ -143,15 +143,15 @@ class TimedMotionTests(unittest.TestCase):
                     client.armed_manual.assert_not_called()
 
     def test_cli_rejects_invalid_duration_before_connecting(self):
-        path = str(ROOT / "boats/heron/experiments/motion_timed")
+        path = str(ROOT / "boats/bluerobotics/experiments/motion_timed")
         for seconds in ("0", "-1", "nan", "inf", "3601"):
-            with patch("boats.heron.backend.batch.backend_session") as backend:
+            with patch("boats.bluerobotics.backend.batch.backend_session") as backend:
                 with self.assertRaises(SystemExit):
                     main([path, "--seconds", seconds])
                 backend.assert_not_called()
 
     def test_seconds_does_not_silently_apply_to_unsupported_experiments(self):
-        entries = discover([ROOT / "boats/heron/experiments/testing"])
+        entries = discover([ROOT / "boats/bluerobotics/experiments/testing"])
         with self.assertRaisesRegex(ValueError, "does not support --seconds"):
             with_seconds(entries, 10)
 

@@ -1,4 +1,5 @@
 """Surveyor fields and durable event/geo/camera streams in the common workspace."""
+import base64
 import json
 import math
 from pathlib import Path
@@ -11,16 +12,17 @@ import rerun as rr
 from mcap.writer import Writer
 
 from backend.paths import partial_path, publish_file
-from boats.heron.visualization.blueprint import blueprint
-from boats.heron.visualization.viewer_stream import ViewerStream
+from boats.bluerobotics.visualization.blueprint import blueprint
+from boats.bluerobotics.visualization.viewer_stream import ViewerStream
 from .searobotics.telemetry import FIELD_SPECS, field_spec
+from .navigation import navigation_state
 
 
 PRESETS = {
     "fields": ("Individual fields", []),
     "controls": ("Control chain", [
-        ("Thrust · %", ["/input/joystick/requested_throttle", "/surveyor/commands/sent_thrust_pct", "/surveyor/PSEAD/thrust_pct"]),
-        ("Differential thrust · %", ["/input/joystick/requested_difference", "/surveyor/commands/sent_difference_pct", "/surveyor/PSEAD/thrust_difference_pct"]),
+        ("Thrust · %", ["/input/joystick/requested_throttle", "/surveyor/commands/sent_thrust_pct", "/surveyor/PSEAD/thrust_pct", "/surveyor/native/controller/PSEAD/thrust_pct"]),
+        ("Differential thrust · %", ["/input/joystick/requested_difference", "/surveyor/commands/sent_difference_pct", "/surveyor/PSEAD/thrust_difference_pct", "/surveyor/native/controller/PSEAD/thrust_difference_pct"]),
     ]),
     "throttle": ("Thrust commands", [
         ("Requested · sent · reported thrust · %", ["/input/joystick/requested_throttle", "/surveyor/commands/sent_thrust_pct", "/surveyor/PSEAD/thrust_pct"]),
@@ -34,15 +36,23 @@ PRESETS = {
         ("Commanded speed target · knots", ["/surveyor/PSEAD/command_speed_knots"]),
     ]),
     "heading": ("Heading and course", [
+        ("Native controller heading · degrees", ["/surveyor/native/controller/PSEAA/heading_magnetic_deg"]),
         ("Heading · degrees", ["/surveyor/PSEAA/heading_magnetic_deg", "/surveyor/PSEAD/command_heading_magnetic_deg"]),
         ("Course over ground · degrees", ["/surveyor/GPVTG/track_true_deg", "/surveyor/GNVTG/track_true_deg", "/surveyor/GPVTG/track_magnetic_deg", "/surveyor/GNVTG/track_magnetic_deg"]),
     ]),
     "navigation": ("GPS position and quality", [
+        ("Native GPS position · degrees", [f"/surveyor/native/gps/{kind}/{name}" for kind in ("GPGGA", "GNGGA") for name in ("latitude_deg", "longitude_deg")]),
+        ("Native GPS speed · knots", [f"/surveyor/native/gps/{kind}/speed_over_ground_knots" for kind in ("GPVTG", "GNVTG")]),
         ("Position · degrees", ["/surveyor/GPGGA/latitude_deg", "/surveyor/GPGGA/longitude_deg", "/surveyor/GNGGA/latitude_deg", "/surveyor/GNGGA/longitude_deg"]),
         ("GPS fix and precision", ["/surveyor/GPGGA/gps_fix_quality", "/surveyor/GNGGA/gps_fix_quality", "/surveyor/GPGGA/hdop", "/surveyor/GNGGA/hdop", "/surveyor/GPVTG/gps_mode", "/surveyor/GNVTG/gps_mode"]),
     ]),
-    "attitude": ("Attitude and motion", [("Attitude · degrees", [f"/surveyor/PSEAA/{name}" for name in ("pitch_deg", "roll_deg", "heading_magnetic_deg", "yaw_rate_deg_s")])]),
+    "attitude": ("Attitude and motion", [
+        ("Native controller attitude · degrees", [f"/surveyor/native/controller/PSEAA/{name}" for name in ("pitch_deg", "roll_deg", "heading_magnetic_deg", "yaw_rate_deg_s")]),
+        ("Operator attitude · degrees", [f"/surveyor/PSEAA/{name}" for name in ("pitch_deg", "roll_deg", "heading_magnetic_deg", "yaw_rate_deg_s")]),
+    ]),
     "power": ("Battery and power", [("Battery telemetry", [
+        "/surveyor/native/controller/PSEAB/battery_voltage", "/surveyor/native/controller/PSEAB/charge_remaining",
+        "/surveyor/native/controller/PSEAB/battery_current", "/surveyor/native/controller/PSEAB/battery_temperature",
         "/surveyor/PSEAB/battery_voltage", "/surveyor/PSEAB/charge_remaining",
         "/surveyor/PSEAB/battery_current", "/surveyor/PSEAB/battery_temperature",
         "/surveyor/PSEAB/system_current", "/surveyor/PSEAB/port_thruster_current",
@@ -50,8 +60,9 @@ PRESETS = {
     ])]),
     "system": ("System status", [("Analog system values", [
         f"/surveyor/PSEAE/analog_value_{index}" for index in range(1, 6)
-    ])]),
+    ] + [f"/surveyor/native/controller/PSEAE/analog_value_{index}" for index in range(1, 6)])]),
     "sensors": ("Sensors", []),
+    "native": ("Native device telemetry", []),
     "states": ("Vehicle & mission state", []),
     "activity": ("Activity", []),
 }
@@ -85,6 +96,7 @@ def chart_presets(catalog):
         paths = {path for _, members in groups for path in members}
         selected = sorted(paths & available) if groups else [field["id"] for field in catalog if
             (key == "sensors" and field["id"].startswith("/sensors/")) or
+            (key == "native" and field["id"].startswith("/surveyor/native/")) or
             (key in {"states", "activity"} and field.get("data_type") in {"bool", "state", "text"})]
         if key == "fields": selected = defaults
         result.append(dict(id=key, label=label, visible_fields=selected))
@@ -130,7 +142,7 @@ class SurveyorVisualization:
         # A source-derived catalog is populated by actual received events.
         catalog=list(self.fields.values())
         self.stream.send_blueprint(blueprint(catalog=catalog, visible_fields=chart_presets(catalog)[1]["visible_fields"], preset="controls", presets=PRESETS))
-        from boats.heron.backend.camera import placeholder
+        from boats.bluerobotics.backend.camera import placeholder
         self.stream.log("camera/image", rr.EncodedImage(contents=placeholder("Waiting for Surveyor camera"), media_type="image/jpeg"), static=True)
         recorder.subscribe(self.event)
 
@@ -180,23 +192,31 @@ class SurveyorVisualization:
 
     def event(self, event):
         with self.lock:
-            if self.closed or not self.recorder.recording: return
-            topic = "/surveyor/" + event["event"]
+            # Admission is controlled by SurveyorRecorder. Already-admitted
+            # events must still drain into MCAP/RRD after Pause or Save.
+            if self.closed: return
+            data = event["data"]
+            native = event["event"].startswith("native_")
+            topic = (f"/surveyor/native/{data['source']}/{event['event']}" if native
+                     else "/surveyor/" + event["event"])
             if topic not in self.channels:
                 self.channels[topic] = self.writer.register_channel(topic=topic, message_encoding="json", schema_id=self.schema)
             stamp = event["timestamp_ns"]
-            self.writer.add_message(channel_id=self.channels[topic], log_time=stamp, publish_time=stamp, data=json.dumps(event, allow_nan=False).encode())
-            data = event["data"]
+            self.writer.add_message(channel_id=self.channels[topic], log_time=stamp,
+                                    publish_time=data.get("received_ns", data.get("acquired_ns", stamp)),
+                                    data=json.dumps(event, allow_nan=False).encode())
             stamp = data.get("received_ns", data.get("acquired_ns", stamp))
             self._time(stamp)
-            if event["event"] == "telemetry":
+            if event["event"] in {"telemetry", "native_telemetry"}:
                 kind = data["sentence_type"]
+                root = f"/surveyor/native/{data['source']}/{kind}" if native else f"/surveyor/{kind}"
+                self.stream.log(root + "/raw", rr.TextLog(data["raw"]))
                 # Unknown sentence types can appear after startup. Register
                 # their positional field descriptions as soon as the decoder
                 # has established the fields, then log every field on every
                 # sentence (including repeated text and explicit nulls).
                 for name, (description, unit, value_type) in FIELD_SPECS.get(kind, {}).items():
-                    path = f"/surveyor/{kind}/{name}"
+                    path = f"{root}/{name}"
                     if path not in self.fields:
                         self.fields[path] = descriptor(path, None, kind) | {"available": False}
                         self._catalog_changed = True
@@ -207,7 +227,7 @@ class SurveyorVisualization:
                             protocol_type=value_type,
                         ), static=True)
                 for name, value in data["values"].items():
-                    self._value(f"/surveyor/{kind}/{name}", value, kind, deduplicate=False)
+                    self._value(f"{root}/{name}", value, kind, deduplicate=False)
                 values = data["values"]
                 has_fix = (
                     kind in {"GPGGA", "GNGGA"} and bool(values.get("gps_fix_quality"))
@@ -220,16 +240,27 @@ class SurveyorVisualization:
                     and -90 <= coordinates[0] <= 90
                     and -180 <= coordinates[1] <= 180
                 )
-                if has_fix and valid_coordinates:
+                map_position = (native and data.get("source") == "gps"
+                                and kind in {"GPGGA", "GNGGA"}
+                                and (self.last_gps_ns is None or stamp >= self.last_gps_ns))
+                if map_position and has_fix and valid_coordinates:
                     self.last_gps = coordinates
                     self.last_gps_ns = stamp
                     self.stream.log("geo/vehicle", rr.GeoPoints(lat_lon=[self.last_gps], colors=[255,45,55], radii=rr.Radius.ui_points(7)))
                     if len(self.track) == 128: self.track = [self.track[-1]]; self.block += 1
                     self.track.append(self.last_gps)
                     if len(self.track) > 1: self.stream.log(f"geo/track/{self.block}", rr.GeoLineStrings(lat_lon=[self.track], colors=[100,190,250]))
-                elif kind in {"GPGGA", "GNGGA", "GPGLL", "GNGLL", "VCGLL"} and not has_fix:
+                elif map_position and not has_fix:
                     if self.last_gps is not None: self.stream.log("geo/vehicle",rr.Clear(recursive=True))
                     self.last_gps=None; self.last_gps_ns=None; self.track=[]; self.block+=1
+            elif event["event"] == "native_stream_bytes":
+                # Preserve binary buses in RRD as well as JSONL/MCAP. These are
+                # TCP chunks; sequence/offset are needed to rebuild messages.
+                self.stream.log(f"/surveyor/native/{data['source']}/bytes", rr.AnyValues(
+                    payload=pa.array([base64.b64decode(data["payload"], validate=True)], type=pa.binary()),
+                    connection_id=data["connection_id"], sequence=data["sequence"],
+                    byte_offset=data["byte_offset"], port=data["port"],
+                ))
             elif event["event"] == "sensor_sample":
                 name = data["sensor"]
                 sample = data["data"]
@@ -283,7 +314,9 @@ class SurveyorVisualization:
         with self.lock:
             if self.closed: return
             self._time(time.time_ns())
+            state = navigation_state(state)
             values = state.get("values", {})
+            fix = state["navigation"]["position"]
             position = [values.get("latitude_deg"), values.get("longitude_deg")]
             position_available = (
                 state.get("gps_ready")
@@ -292,9 +325,12 @@ class SurveyorVisualization:
                 and -180 <= position[1] <= 180
             )
             if position_available:
-                if position != self.last_gps:
+                stamp = fix["received_ns"]
+                if self.last_gps_ns is None or stamp >= self.last_gps_ns:
+                    self.last_gps_ns = stamp
+                if position != self.last_gps and stamp == self.last_gps_ns:
+                    self._time(stamp)
                     self.last_gps = position
-                    self.last_gps_ns = time.time_ns()
                     self.stream.log("geo/vehicle", rr.GeoPoints(lat_lon=[position], colors=[255,45,55], radii=rr.Radius.ui_points(7)))
                     if len(self.track) == 128:
                         self.track = [self.track[-1]]
@@ -305,6 +341,7 @@ class SurveyorVisualization:
             elif self.last_gps is not None:
                 self.stream.log("geo/vehicle", rr.Clear(recursive=True))
                 self.last_gps = None; self.last_gps_ns=None; self.track = []; self.block += 1
+            self._time(time.time_ns())
             if route == self.last_route: return
             self.last_route = [dict(point) for point in route]
             self.stream.log("geo/route", rr.Clear(recursive=True))

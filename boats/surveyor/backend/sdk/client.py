@@ -1,7 +1,9 @@
 """Synchronous Surveyor client; observation never renews a control lease."""
 import json
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import repeat
 import math
 import time
 from pathlib import Path
@@ -10,6 +12,8 @@ from urllib.parse import urlsplit
 import requests
 
 from .discovery import endpoint_path
+from ..control_timing import DEFAULT_CONTROL_RATE_HZ, control_period
+from ..navigation import navigation_state
 
 
 class SurveyorAPIError(RuntimeError):
@@ -90,6 +94,95 @@ class Control:
             raise RuntimeError("Surveyor control has been released")
         return self.client._command(action, id=self.id, **data)
 
+    def set(self, *, thrust_pct=None, thrust_diff_pct=None, heading_deg=None, speed_knots=None):
+        """Send a native Surveyor target and return its transmission result.
+
+        Supply thrust_pct (optional thrust_diff_pct, default 0) for direct thrust (PSEAC T),
+        thrust_pct/heading_deg for heading hold (PSEAC C), or
+        speed_knots/heading_deg for speed and heading hold (PSEAC G).
+        Percentages and degrees are integers; speed is in knots. Renew or send
+        another target before lease_s expires. Speed mode requires fresh GPS.
+        """
+        if speed_knots is not None and heading_deg is not None and thrust_pct is None and thrust_diff_pct is None:
+            return self.set_speed_mode(speed_knots, heading_deg)
+        if thrust_pct is not None and heading_deg is not None and speed_knots is None and thrust_diff_pct is None:
+            return self.set_heading_mode(thrust_pct, heading_deg)
+        if thrust_pct is not None and heading_deg is None and speed_knots is None:
+            return self.set_thruster_mode(thrust_pct, 0 if thrust_diff_pct is None else thrust_diff_pct)
+        raise ValueError("Supply thrust_pct/thrust_diff_pct, thrust_pct/heading_deg, or speed_knots/heading_deg")
+
+    def _target_period(self, rate_hz):
+        period = control_period(rate_hz)
+        if period >= self.lease_s:
+            raise ValueError("Control period must be shorter than the control lease")
+        return period
+
+    def _run_targets(self, targets, period, seconds=None):
+        result = None
+        active = False
+        deadline = None
+        next_tick = time.monotonic()
+        targets = iter(targets)
+        try:
+            while True:
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    break
+                wake = next_tick if deadline is None else min(next_tick, deadline)
+                if wake > now:
+                    time.sleep(wake - now)
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    break
+                try:
+                    target = next(targets)
+                except StopIteration:
+                    break
+                if not isinstance(target, Mapping):
+                    raise ValueError("Each streamed target must be a mapping of set() arguments")
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    break
+                next_tick = now + period
+                result = self.set(**target)
+                if not active and seconds is not None:
+                    deadline = time.monotonic() + seconds
+                active = True
+        except BaseException as exc:
+            if active:
+                try:
+                    self.stop()
+                except Exception as cleanup:
+                    exc.add_note(f"Surveyor standby also failed: {cleanup}")
+            raise
+        else:
+            if active:
+                self.stop()
+        return result
+
+    def stream(self, targets, *, rate_hz=DEFAULT_CONTROL_RATE_HZ):
+        return self._run_targets(targets, self._target_period(rate_hz))
+
+    def hold(self, seconds, *, rate_hz=DEFAULT_CONTROL_RATE_HZ, **target):
+        if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds) or not 0 < seconds <= 86400):
+            raise ValueError("Hold duration must be finite, positive and at most one day")
+        return self._run_targets(repeat(target), self._target_period(rate_hz), seconds)
+
+    def move(self, *, heading_deg, duration_s, speed_knots=None, thrust_pct=None,
+             rate_hz=DEFAULT_CONTROL_RATE_HZ):
+        """Hold a heading with speed in knots or thrust percent for duration_s.
+
+        Blocks and requests standby at the end. Uses the onboard NMEA speed or
+        heading mode directly; no unit conversion or external feedback loop.
+        """
+        return self.hold(duration_s, rate_hz=rate_hz, heading_deg=heading_deg,
+                         speed_knots=speed_knots, thrust_pct=thrust_pct)
+
+    def stop(self):
+        """Request standby for this scope and retain ownership; no global latch."""
+        return self.set_standby_mode()
+
     def set_thruster_mode(self, thrust, thrust_diff):
         return self._call("thruster", thrust=thrust, thrust_diff=thrust_diff)
 
@@ -161,6 +254,11 @@ class Control:
 
 
 class MissionControl:
+    @classmethod
+    def connect(cls, endpoint_file=None):
+        """Connect to the existing Surveyor backend using its discovery file."""
+        return cls(endpoint_file=endpoint_file)
+
     def __init__(self, url=None, token=None, *, endpoint_file=None, timeout=3.0):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be finite and positive")
@@ -223,11 +321,24 @@ class MissionControl:
         else:
             self._command("recording_batch_finish", batch_id=info["batch_id"], status="completed")
 
-    def state(self):
+    def state(self, *, gps_source="direct"):
+        """Observe state using direct GPS by default, without renewing control.
+
+        Position/speed messages and values come from the backend's port-8200
+        reader. Source loss reports gps_ready=False; there is no silent fallback.
+        gps_source='operator' explicitly selects the legacy operator GPS view.
+        Control authority and link health always remain operator-derived.
+        """
+        if gps_source not in {"direct", "operator"}:
+            raise ValueError("gps_source must be 'direct' or 'operator'")
         result = self._request("/sdk/state")
         if result.get("boat") != "surveyor" or result.get("api_version") != 1:
             raise RuntimeError("Backend is not a supported Surveyor API")
-        return result
+        return navigation_state(result, gps_source=gps_source)
+
+    def navigation(self):
+        """Return direct GPS samples, validity, receive times, and source health."""
+        return self.state()["navigation"]
 
     def sensors(self):
         """Return cached sensor samples/health; never polls hardware or renews control."""

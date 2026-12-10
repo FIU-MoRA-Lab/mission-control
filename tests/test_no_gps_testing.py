@@ -3,17 +3,17 @@ import unittest
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
-from boats.heron.backend.batch import live_blockers, discover
-from boats.heron.paths import ROOT
-from boats.heron.backend.controller.vehicle_control import VehicleController
-from boats.heron.backend.controller.runtime import ControllerRuntime
-from boats.heron.backend.control.adapter import Adapter, PARAMETERS
-from boats.heron.backend.control.planning import Waypoint
+from boats.bluerobotics.backend.batch import live_blockers, discover
+from boats.bluerobotics.paths import ROOT
+from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.control.adapter import Adapter, PARAMETERS
+from boats.bluerobotics.backend.control.planning import Waypoint
 
 
 class NoGpsTests(unittest.TestCase):
     def setUp(self):
-        with patch('boats.heron.backend.mavlink.transport.SessionRecorder'):
+        with patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'):
             self.c = VehicleController()
         c = self.c
         c.connected = c._confirmed_armed = True
@@ -120,7 +120,7 @@ class NoGpsTests(unittest.TestCase):
             def go_to(self,*args,**kwargs): raise ValueError('Movement requires feedback')
             def turn_to(self,**kwargs): raise ValueError('Movement requires feedback')
             def run(self,*args,**kwargs): raise ValueError('Path requires GPS feedback')
-        for entry in discover([ROOT/'boats/heron/experiments/motion']):
+        for entry in discover([ROOT/'boats/bluerobotics/experiments/motion']):
             client = BenchClient()
             with self.assertRaisesRegex(ValueError, 'feedback'):
                 entry.function(client)

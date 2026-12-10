@@ -2,8 +2,8 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from boats.heron.backend.control.adapter import PARAMETERS
-from boats.heron.backend.sdk import MissionControl
+from boats.bluerobotics.backend.control.adapter import PARAMETERS
+from boats.bluerobotics.backend.sdk import MissionControl
 
 
 class VehicleSdkTests(unittest.TestCase):

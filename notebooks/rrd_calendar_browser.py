@@ -11,7 +11,7 @@ def _():
 
     import marimo as mo
     import polars as pl
-    from boats.heron.backend.analysis.rrd import load_rrd
+    from boats.bluerobotics.backend.analysis.rrd import load_rrd
     from boats.surveyor.backend.searobotics.telemetry import FIELD_SPECS, decode_sentence
     from recording_helpers import discover_recordings, recording_date
 

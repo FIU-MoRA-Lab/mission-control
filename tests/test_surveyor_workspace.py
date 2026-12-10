@@ -13,6 +13,10 @@ from boats.surveyor.backend.bridge.workspace import SurveyorWorkspace
 from boats.surveyor.backend.controller import SurveyorController
 from boats.surveyor.backend.recording import SurveyorRecorder
 from boats.surveyor.backend.sensor_service import SensorService
+from boats.surveyor.backend.searobotics.native_telemetry import NativeTelemetryStreams
+from boats.surveyor.backend.searobotics.network import SurveyorEndpoints
+from boats.surveyor.backend.searobotics.commands import encode_sentence
+from boats.surveyor.backend.navigation import navigation_state
 from test_surveyor_controller import ScriptedTransport, STATUS, frame
 
 
@@ -29,8 +33,91 @@ class SurveyorWorkspaceTests(unittest.TestCase):
         self.backend=SurveyorWorkspace(self.controller,SensorService(enabled=(),recorder=self.recorder),self.tiles,None,inputs=False)
         self.addCleanup(self.backend.close)
         self.recorder.open()
+        self.recorder.set_recording(True)
         self.controller.connect()
         self.controller.accept_sentence(STATUS)
+
+    def direct_gps(self, body='GPGGA,120000,2545.000,N,08022.500,W,2,28,0.5,0,M,0,M,,'):
+        streams = self.backend.runtime.native_telemetry
+        if streams is None:
+            streams = NativeTelemetryStreams(SurveyorEndpoints(), self.controller._record)
+            streams._status('gps', connected=True)
+            self.backend.runtime.native_telemetry = streams
+        streams._decode('gps', 'test', encode_sentence(body), bytearray(), time.time_ns())
+        return streams
+
+    def test_ui_uses_direct_position_speed_and_preserves_operator_view(self):
+        self.controller.accept_sentence(frame('GPGGA,120001,2445.000,N,08022.500,W,1'))
+        self.controller.accept_sentence(frame('VCGLL,2645.000,N,08022.500,W,,A'))
+        self.controller.accept_sentence(frame('GPVTG,90,T,97,M,5,N,9.26,K,D'))
+        self.direct_gps()
+        self.direct_gps('GPVTG,90,T,97,M,1,N,1.852,K,D')
+        state = self.backend.state()
+        self.assertEqual(state['gps_source'], 'direct')
+        self.assertTrue(state['gps_position_available'])
+        self.assertAlmostEqual(state['lat'], 25.75)
+        self.assertAlmostEqual(state['speed'], 1.852/3.6)
+        self.assertEqual(state['fix'], 2)
+        self.assertEqual(state['satellites'], 28)
+        self.assertAlmostEqual(state['operator_navigation']['values']['latitude_deg'], 26.75)
+        self.assertNotIn('VCGLL', state['messages'])
+        # SDK projection of a workspace HTTP response preserves the original operator feed.
+        again = navigation_state(state)
+        self.assertEqual(again['operator_navigation'], state['operator_navigation'])
+        self.assertEqual(navigation_state(state, gps_source='operator')['messages']['GPGGA']['values']['latitude_deg'], 24.75)
+
+    def test_ui_and_map_do_not_fallback_when_direct_fix_is_stale_or_invalid(self):
+        self.controller.accept_sentence(frame('GPGGA,120001,2445.000,N,08022.500,W,1'))
+        streams = self.direct_gps()
+        self.recorder.flush()
+        visualization = self.backend.visualization
+        self.assertAlmostEqual(visualization.last_gps[0], 25.75)
+        with patch.object(streams, '_clock', return_value=time.monotonic()+1):
+            state = self.backend.state()
+            self.assertFalse(state['gps_ready'])
+            self.assertIsNone(state['lat'])
+            self.assertIsNone(state['speed'])
+            with patch.object(visualization.stream, 'log') as log:
+                visualization.snapshot(state, [])
+                self.assertIn('geo/vehicle', [c.args[0] for c in log.call_args_list])
+            self.assertIsNone(visualization.last_gps)
+        self.direct_gps('GPGGA,120002,,,,,0,,,,M,,M,,')
+        self.recorder.flush()
+        self.assertIsNone(self.backend.state()['lat'])
+        self.assertIsNone(visualization.last_gps)
+
+    def test_operator_events_cannot_move_or_clear_the_direct_map_marker(self):
+        self.direct_gps()
+        self.recorder.flush()
+        visualization = self.backend.visualization
+        position = list(visualization.last_gps)
+        stamp = visualization.last_gps_ns
+        with patch.object(visualization.stream, 'log') as log:
+            self.controller.accept_sentence(frame('GPGGA,120001,2445.000,N,08022.500,W,1'))
+            self.controller.accept_sentence(frame('VCGLL,2645.000,N,08022.500,W,,A'))
+            self.controller.accept_sentence(frame('GPGGA,120002,,,,,0,,,,M,,M,,'))
+            self.recorder.flush()
+            paths = [c.args[0] for c in log.call_args_list]
+        self.assertNotIn('geo/vehicle', paths)
+        self.assertIn('/surveyor/GPGGA/latitude_deg', paths)
+        self.assertEqual(visualization.last_gps, position)
+        self.assertEqual(visualization.last_gps_ns, stamp)
+
+    def test_map_updates_from_direct_cache_while_recording_is_paused(self):
+        self.direct_gps()
+        self.recorder.flush()
+        self.recorder.set_recording(False)
+        self.direct_gps('GPGGA,120001,2545.060,N,08022.500,W,2,28,0.5,0,M,0,M,,')
+        state = self.backend.state()
+        visualization = self.backend.visualization
+        with patch.object(visualization.stream, 'log') as log:
+            visualization.snapshot(state, [])
+            self.assertIn('geo/vehicle', [c.args[0] for c in log.call_args_list])
+        self.assertAlmostEqual(visualization.last_gps[0], 25.751)
+        self.assertEqual(visualization.last_gps_ns, state['navigation']['position']['received_ns'])
+        stamp = visualization.last_gps_ns
+        visualization.snapshot(self.backend.state(), [])
+        self.assertEqual(visualization.last_gps_ns, stamp)
 
     def test_catalog_and_chrome_use_surveyor_fields_without_invented_values(self):
         state=self.backend.state()
@@ -64,6 +151,49 @@ class SurveyorWorkspaceTests(unittest.TestCase):
         self.backend.command("manual_active",dict(active=False))
         self.assertEqual(self.transport.sent[-1],"PSEAC,L,0,0,0,")
         self.assertIsNone(self.backend.state()["control"])
+
+    def test_paused_and_saved_recording_allow_modes_and_joystick_without_resuming(self):
+        self.controller.accept_sentence(frame("GPGGA,120000,2545.0,N,08022.5,W,1"))
+        for operation in ("pause", "save"):
+            with self.subTest(operation=operation):
+                self.backend.command("recording_control", {"operation": operation})
+                self.assertFalse(self.recorder.recording)
+                for action, data, body in [
+                    ("ui_heading", dict(thrust=20, degrees=90), "PSEAC,C,90,20,,"),
+                    ("ui_speed", dict(speed_knots=1.5, degrees=90), "PSEAC,G,90,1.5,,"),
+                    ("ui_mode", dict(mode="compass_cal"), "PSEAC,3,,,,"),
+                ]:
+                    self.backend.command(action, data)
+                    self.assertEqual(self.transport.sent[-1], body)
+                    self.backend.command("ui_mode", dict(mode="standby"))
+                self.backend._joystick_sample(0, 0, "GAMEPAD", {})
+                self.backend.command("manual", {})
+                self.backend._joystick_sample(500, -250, "GAMEPAD", {})
+                with patch.object(self.backend._stop_ui, "wait", side_effect=[False, True]):
+                    self.backend._loop()
+                self.assertEqual(self.transport.sent[-1], "PSEAC,T,0,50,-25,")
+                self.backend.command("manual_active", dict(active=False))
+                self.assertFalse(self.recorder.recording)
+                self.assertIsNone(self.recorder.error)
+
+    def test_recorder_exceptions_do_not_disable_joystick_or_revoke_owner(self):
+        with patch.object(self.recorder, "record", side_effect=OSError("disk full")):
+            self.backend._joystick_sample(0, 0, "GAMEPAD", {})
+            self.backend.command("manual", {})
+            owner = self.backend._ui_id
+            for thrust in (100, 300, 500):
+                self.backend._joystick_sample(thrust, -100, "GAMEPAD", {})
+                self.backend._last_input_record = 0
+                with patch.object(self.backend._stop_ui, "wait", side_effect=[False, True]):
+                    self.backend._loop()
+                self.backend._tick()
+                self.assertEqual(self.backend._ui_id, owner)
+                self.assertTrue(self.backend._manual_active)
+                self.assertFalse(self.controller.snapshot()["stop_latched"])
+            self.assertEqual(self.transport.sent[-1], "PSEAC,T,0,50,-10,")
+            self.assertIn("disk full", self.backend.state()["recording_error"])
+            self.backend.command("manual_active", dict(active=False))
+            self.assertEqual(self.transport.sent[-1], "PSEAC,L,0,0,0,")
 
     def test_ui_polls_do_not_renew_an_sdk_owner(self):
         identifier=self.backend.command("acquire",{"label":"SDK"})["id"]
@@ -223,10 +353,10 @@ class SurveyorWorkspaceTests(unittest.TestCase):
             self.transport.send_body = send
             with patch.object(self.backend._stop_ui, "wait", side_effect=wait):
                 self.backend._loop()
-        self.assertAlmostEqual(waits[0], .020, places=6)
-        self.assertAlmostEqual(waits[1], .008, places=6)
+        self.assertAlmostEqual(waits[0], .050, places=6)
+        self.assertAlmostEqual(waits[1], .038, places=6)
         self.assertEqual(waits[2], 0)
-        self.assertAlmostEqual(sends[1]-sends[0], .020, places=6)
+        self.assertAlmostEqual(sends[1]-sends[0], .050, places=6)
         self.assertEqual(self.transport.sent[-3:], ["PSEAC,T,0,70,0,"] * 3)
 
 
@@ -257,6 +387,7 @@ class SurveyorWorkspaceTests(unittest.TestCase):
     def test_source_events_write_mcap_rrd_and_jsonl_with_real_plot_values(self):
         self.controller.accept_sentence(frame("PSEAA,1,2,235,0,35,0,0,-1,0"))
         self.controller.accept_sentence(frame("GPGGA,120000,2545.000,N,08022.500,W,1,08,1,0,M,0,M,,"))
+        self.direct_gps()
         self.recorder.record("sensor_sample",sensor="exo2",acquired_ns=time.time_ns(),data={"readings":[dict(code=1,value=7.2,name="Example sonde field",unit="mg/L")]})
         self.backend.close()
         self.assertIsNone(self.recorder.error)

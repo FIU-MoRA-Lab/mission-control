@@ -16,10 +16,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from PIL import Image
-from boats.heron.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
 from backend.bridge.http_server import make_server
 from backend.mapping.tiles import RasterTiles
-from boats.heron.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parents[1]
 class ControllerBridgeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        with patch('boats.heron.backend.mavlink.transport.SessionRecorder'):
+        with patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'):
             self.controller = VehicleController()
         self.tiles = RasterTiles(REPO / 'assets/fiu-basemap', Path(self.temp.name) / 'cache')
         self.backend = ControllerRuntime(self.controller, self.tiles, inputs=False)
@@ -309,9 +309,9 @@ class BackendProcessTests(unittest.TestCase):
                 udp.bind(('127.0.0.1', 0))
                 port = udp.getsockname()[1]
             environment = {**os.environ, 'PYTHONPATH': str(REPO),
-                           'HERON_CACHE_DIR': str(Path(temp) / 'tiles'),
-                           'HERON_LOG_DIR': str(Path(temp) / 'logs')}
-            process = subprocess.Popen([sys.executable, '-u', '-m', 'boats.heron.backend.bridge.standalone',
+                           'MISSION_CONTROL_CACHE_DIR': str(Path(temp) / 'tiles'),
+                           'MISSION_CONTROL_LOG_DIR': str(Path(temp) / 'logs')}
+            process = subprocess.Popen([sys.executable, '-u', '-m', 'boats.bluerobotics.backend.bridge.standalone',
                                         '--managed', '--no-ip-setup', '--connection',
                                         f'udpin:127.0.0.1:{port}'], env=environment,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,

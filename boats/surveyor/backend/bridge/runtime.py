@@ -94,8 +94,7 @@ class SurveyorBackend:
                       "disconnected" if not state["connected"] else
                       "stop_latched" if state["stop_latched"] else
                       "status_stale" if not state["status_fresh"] else
-                      "control_authority_lost" if state.get("link_has_control") is False else
-                      "recording_failed" if state["recording_error"] else None)
+                      "control_authority_lost" if state.get("link_has_control") is False else None)
             if reason:
                 mission_active = self._revoke(reason)
                 if state["connected"] and (state["control_lease_remaining_s"] is not None or mission_active):
@@ -105,7 +104,7 @@ class SurveyorBackend:
         # refresh_ui is accepted for the shared HTTP contract; observation
         # intentionally has no ownership/lease side effects.
         with self._lock:
-            result = self.controller.snapshot()
+            result = self.runtime.snapshot()
             owner = self._owner
             result.update(boat="surveyor", api_version=1, closing=self._closing,
                           mission=self.missions.snapshot(),
@@ -138,8 +137,6 @@ class SurveyorBackend:
             raise RuntimeError("This Surveyor link is not the operator in control; use the primary command port (8001 on this boat) or hand over authority")
         if state["stop_latched"]:
             raise RuntimeError("Surveyor stop is latched; reset it explicitly")
-        if state["recording_error"]:
-            raise RuntimeError(f"Surveyor recording failed: {state['recording_error']}")
 
     def _release(self, data):
         identifier = self._identifier(data)
@@ -170,7 +167,7 @@ class SurveyorBackend:
         try:
             recorder.open()
             visualization = SurveyorVisualization(recorder)
-            from boats.heron.backend.mapping.lake import LakeSafetyGeometry
+            from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
             visualization.geometry(LakeSafetyGeometry().lake_geojson())
             recorder.set_recording(True)
             if not recorder.record("experiment_started", label=label, batch_id=identifier):
@@ -252,10 +249,7 @@ class SurveyorBackend:
                     if not isinstance(label, str) or not label.strip() or len(label) > 80:
                         raise ValueError("Control label must contain 1 to 80 characters")
                     public_id = uuid.uuid4().hex
-                    recorder = self.controller.recorder
-                    if (recorder is not None and recorder.recording and
-                            not self._log("control_acquired", owner=public_id, label=label)):
-                        raise RuntimeError("Could not record control acquisition")
+                    self._log("control_acquired", owner=public_id, label=label)
                     self._owner = dict(id=secrets.token_urlsafe(32), public_id=public_id,
                                        label=label, until=self._clock() + self.controller.control_lease)
                     return {"id": self._owner["id"], "owner": public_id,

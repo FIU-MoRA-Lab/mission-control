@@ -73,17 +73,21 @@ class ExperimentRecordingTests(unittest.TestCase):
             self.assertEqual(manifest["status"], "interrupted" if isinstance(failure, KeyboardInterrupt) else "failed")
             self.assertTrue((Path(info["directory"]) / "events.jsonl").exists())
 
-    def test_failed_batch_recorder_blocks_control(self):
+    def test_failed_batch_recorder_reports_failure_without_blocking_control(self):
         with self.assertRaisesRegex(RuntimeError, "recording failed"):
             with self.mc.recording_batch("spin"):
                 batch = self.backend._recording_batch[1]
                 with patch.object(batch._queue, "put_nowait", side_effect=queue.Full):
                     self.assertFalse(self.recorder.record("failure"))
-                with self.assertRaisesRegex(RuntimeError, "recording failed"):
-                    self.mc.control()
-        self.assertEqual(self.transport.sent, [])
+                with self.mc.control() as control:
+                    control.set_thruster_mode(10, 0)
+                    control.renew()
+                    self.backend._tick()
+                    self.assertFalse(self.controller.snapshot()["stop_latched"])
+                    self.assertIn("Full", self.controller.snapshot()["recording_error"])
+        self.assertEqual(self.transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,L,0,0,0,"])
 
-    def test_batch_creation_failure_prevents_control_and_detaches_sink(self):
+    def test_batch_creation_failure_detaches_sink_and_leaves_control_available(self):
         with patch("boats.surveyor.backend.visualization.SurveyorVisualization", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
                 with self.mc.recording_batch("spin"):
@@ -91,6 +95,9 @@ class ExperimentRecordingTests(unittest.TestCase):
         self.assertIsNone(self.backend._recording_batch)
         self.assertIsNone(self.recorder._batch)
         self.assertEqual(self.transport.sent, [])
+        with self.mc.control() as control:
+            control.set_thruster_mode(10, 0)
+        self.assertEqual(self.transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,L,0,0,0,"])
 
     def test_batch_camera_media_is_saved_even_when_manual_recording_paused(self):
         batch = SurveyorRecorder(self.root / "camera-batch" / "events.jsonl")

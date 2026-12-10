@@ -29,12 +29,12 @@ class MotionExperimentTests(unittest.TestCase):
                       patch.object(motion.time, "sleep")):
                     motion._spin(mc, control, center, 5, 1, difference)
                 self.assertEqual(control.mock_calls, [
-                    call.set_thruster_mode(0, difference),
-                    call.set_thruster_mode(0, 0), call.set_standby_mode()])
+                    call.set(thrust_pct=0, thrust_diff_pct=difference),
+                    call.set(thrust_pct=0), call.stop()])
 
     def test_invalid_spin_differential_rejected_before_connecting(self):
         for difference in (-101, 101, 25.5, True, float("nan")):
-            with self.subTest(difference=difference), patch.object(motion, "MissionControl") as connect:
+            with self.subTest(difference=difference), patch.object(motion.MissionControl, "connect") as connect:
                 with self.assertRaisesRegex(ValueError, "differential"):
                     motion.run("spin", thrust_diff=difference)
                 connect.assert_not_called()
@@ -42,12 +42,12 @@ class MotionExperimentTests(unittest.TestCase):
     def test_spin_failure_still_requests_neutral_and_standby(self):
         control = Mock()
         mc, center = self.spin_state()
-        control.set_thruster_mode.side_effect = [RuntimeError("interrupted"), None]
+        control.set.side_effect = [RuntimeError("interrupted"), None]
         with patch.object(motion.time, "monotonic", return_value=0):
             with self.assertRaisesRegex(RuntimeError, "interrupted"):
                 motion._spin(mc, control, center, 5, 1, -25)
-        self.assertEqual(control.mock_calls, [call.set_thruster_mode(0, -25),
-                                             call.set_thruster_mode(0, 0), call.set_standby_mode()])
+        self.assertEqual(control.mock_calls, [call.set(thrust_pct=0, thrust_diff_pct=-25),
+                                             call.set(thrust_pct=0), call.stop()])
 
     def test_cli_passes_spin_differential(self):
         with (patch("sys.argv", ["motion", "spin", "--seconds", "3", "--thrust-diff", "-75"]),
@@ -69,25 +69,25 @@ class MotionExperimentTests(unittest.TestCase):
 
     def test_invalid_route_thrust_is_rejected_before_connection(self):
         for thrust in (0, -25, 101, 25.5, True, float("nan")):
-            with self.subTest(thrust=thrust), patch.object(motion, "MissionControl") as connect:
+            with self.subTest(thrust=thrust), patch.object(motion.MissionControl, "connect") as connect:
                 with self.assertRaises(ValueError):
                     motion.run("gps-zigzag", thrust_pct=thrust)
                 connect.assert_not_called()
 
     def test_route_thrust_cannot_silently_override_named_straight_or_spin(self):
         for name in ("straight-25", "thrust-ramp", "spin"):
-            with self.subTest(name=name), patch.object(motion, "MissionControl") as connect:
+            with self.subTest(name=name), patch.object(motion.MissionControl, "connect") as connect:
                 with self.assertRaisesRegex(ValueError, "--thrust-pct"):
                     motion.run(name, thrust_pct=50)
                 connect.assert_not_called()
 
     def test_invalid_arrival_radius_or_overlapping_spin_limit_rejected_before_control(self):
         for radius in (0, float("nan"), float("inf"), 51, True):
-            with self.subTest(radius=radius), patch.object(motion, "MissionControl") as connect:
+            with self.subTest(radius=radius), patch.object(motion.MissionControl, "connect") as connect:
                 with self.assertRaisesRegex(ValueError, "Arrival radius"):
                     motion.run("straight-25", arrival_radius_m=radius)
                 connect.assert_not_called()
-        with patch.object(motion, "MissionControl") as connect:
+        with patch.object(motion.MissionControl, "connect") as connect:
             with self.assertRaisesRegex(ValueError, "greater than the 5 m"):
                 motion.run("spin", arrival_radius_m=5, spin_radius_m=5)
             connect.assert_not_called()
@@ -107,17 +107,17 @@ class MotionExperimentTests(unittest.TestCase):
                       patch.object(motion.time, "sleep")):
                     with self.assertRaises((RuntimeError, ValueError)):
                         motion._spin(mc, control, center, 5, 10, 25)
-                self.assertEqual(control.mock_calls, [call.set_thruster_mode(0, 25),
-                                                     call.set_thruster_mode(0, 0), call.set_standby_mode()])
+                self.assertEqual(control.mock_calls, [call.set(thrust_pct=0, thrust_diff_pct=25),
+                                                     call.set(thrust_pct=0), call.stop()])
 
     def test_standby_attempted_even_when_neutral_command_fails(self):
         mc, center = self.spin_state()
         control = Mock()
-        control.set_thruster_mode.side_effect = RuntimeError("send failed")
+        control.set.side_effect = RuntimeError("send failed")
         with patch.object(motion.time, "monotonic", return_value=0):
             with self.assertRaises(RuntimeError):
                 motion._spin(mc, control, center, 5, 10)
-        control.set_standby_mode.assert_called_once()
+        control.stop.assert_called_once()
 
     def test_spin_circle_is_north_of_fountains_and_clears_geometry(self):
         _, center = self.spin_state()
@@ -182,7 +182,7 @@ class MotionExperimentTests(unittest.TestCase):
                 control = Mock()
                 mc.control.return_value.__enter__ = Mock(return_value=control)
                 mc.control.return_value.__exit__ = Mock(return_value=False)
-                with (patch.object(motion, "MissionControl", return_value=mc),
+                with (patch.object(motion.MissionControl, "connect", return_value=mc),
                       patch.object(motion, "_run_spin") as spin):
                     if gps_ready:
                         motion.run("spin", seconds=3, thrust_diff=-25, spin_radius_m=4)
@@ -203,7 +203,7 @@ class MotionExperimentTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "fresh GPS"):
                 motion._run_spin(mc, control, center, 30, 600, 10, 25, 5)
         spin.assert_not_called()
-        control.set_standby_mode.assert_called_once()
+        control.stop.assert_called_once()
 
     def test_recovery_is_first_waypoint_even_with_different_configured_erp(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -259,7 +259,7 @@ class MotionExperimentTests(unittest.TestCase):
             self.assertLessEqual(seconds, control.lease_s / 3)
             clock[0] += seconds
 
-        with (patch.object(motion, "MissionControl", return_value=mc),
+        with (patch.object(motion.MissionControl, "connect", return_value=mc),
               patch.object(motion.time, "monotonic", side_effect=lambda: clock[0]),
               patch.object(motion.time, "sleep", side_effect=advance)):
             if fail_return or fail_approach:
@@ -270,7 +270,7 @@ class MotionExperimentTests(unittest.TestCase):
         for index, elapsed in enumerate(upload_times):
             self.assertAlmostEqual(elapsed, (index + (not start_away)) * 5)
         pauses = len(upload_times) - int(start_away)
-        self.assertEqual(control.set_standby_mode.call_count, pauses)
+        self.assertEqual(control.stop.call_count, pauses)
         if pauses:
             self.assertGreater(control.renew.call_count, pauses)
         return points, recovery, control

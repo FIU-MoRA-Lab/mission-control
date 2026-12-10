@@ -255,9 +255,7 @@ class MissionSession:
             created_ns=time.time_ns(), updated_ns=time.time_ns(),
         )
         self._next_send = self._clock()
-        if not self.controller._record("mission_created", mission=self.snapshot()):
-            self._transition("failed", "Could not record mission creation")
-            raise RuntimeError("Could not record mission creation")
+        self.controller._record("mission_created", mission=self.snapshot())
         return self.snapshot()
 
     def _matching(self, identifier):
@@ -325,8 +323,8 @@ class MissionSession:
         if self._mission["status"] == "uploaded":
             return
         try:
-            if state["stop_latched"] or not state["status_fresh"] or state["recording_error"]:
-                raise RuntimeError("Mission control status, stop interlock, or recording is unhealthy")
+            if state["stop_latched"] or not state["status_fresh"]:
+                raise RuntimeError("Mission control status or stop interlock is unhealthy")
             now = self._clock()
             if self._mission["status"] == "uploading":
                 if now < self._next_send:

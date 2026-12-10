@@ -3,16 +3,19 @@
 Boat-specific code lives in [`boats/`](boats/README.md). Heron and SeaRobotics
 Surveyor use the same native map, camera, controls, recordings and plot workspace,
 with boat-specific commands and data catalogs.
-Each app instance owns one boat.
+Heron and BlueBoat use the shared [Blue Robotics implementation](boats/bluerobotics/README.md)
+with independent settings in their respective boat folders. Each app instance owns one boat.
 
 ```sh
 uv run mission-control --boat heron
 uv run mission-control --boat heron --demo
 uv run mission-control --boat surveyor
+uv run mission-control --boat blueboat
+uv run mission-control --boat blueboat --demo
 ```
 
-The map renderer and basemap are shared. Heron owns its controls, fields, layouts,
-experiments and configuration. Existing recordings stay in place; new default
+The map renderer and basemap are shared. Blue Robotics owns the MAVLink controls,
+fields, layouts, SDK and experiments; Heron and BlueBoat each own only settings and docs. Existing recordings stay in place; new default
 session logs go to `logs/heron/`.
 
 ## Installation
@@ -48,25 +51,25 @@ Run a folder of Python experiments sequentially with one automatically managed
 backend and separate logs per run:
 
 ```bash
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --mode simulation
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --mode simulation --ui
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --mode simulation
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --mode simulation --ui
 ```
 
 If Mission Control is already open, run experiments from another terminal using
 its existing backend and vehicle connection:
 
 ```bash
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --attach --mode simulation
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --attach --mode simulation
 # For an app connected to the vehicle:
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --attach --mode live
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --attach --mode live
 ```
 
 The console command exits when the batch ends; the app stays open. Each case
 still gets separate recordings and results. See [the SDK guide](docs/sdk.md)
 for selecting cases and connecting to a specific running instance.
 
-Motion cases live in `boats/heron/experiments/motion/`. For independent timed left/right
-thruster tests, see [boats/heron/experiments/testing](boats/heron/experiments/testing/README.md).
+Motion cases live in `boats/bluerobotics/experiments/motion/`. For independent timed left/right
+thruster tests, see [boats/bluerobotics/experiments/testing](boats/bluerobotics/experiments/testing/README.md).
 
 Each file exports `run(mc)` or an ordered `EXPERIMENTS` mapping. The existing UI is
 optional; the batch stops on failure and neutralizes controls between runs.

@@ -54,7 +54,10 @@ class AccelerationTests(unittest.TestCase):
 
         mc.state.side_effect = state
 
-        def heading(thrust, degrees):
+        def target(*, thrust_pct, heading_deg=None):
+            if heading_deg is None:
+                return
+            thrust, degrees = thrust_pct, heading_deg
             headings.append((thrust, degrees))
             if fault == "send" and thrust:
                 raise RuntimeError("Heading request failed")
@@ -67,7 +70,7 @@ class AccelerationTests(unittest.TestCase):
             self.assertLessEqual(seconds, control.lease_s / 3)
             now[0] += seconds
 
-        control.set_heading_mode.side_effect = heading
+        control.set.side_effect = target
         with (patch.object(acceleration.time, "monotonic", side_effect=lambda: now[0]),
               patch.object(acceleration.time, "sleep", side_effect=sleep)):
             if fault or stuck:
@@ -77,8 +80,8 @@ class AccelerationTests(unittest.TestCase):
             else:
                 acceleration.run_acceleration(mc, control, end, home, timeout, .5,
                                               position_from_state=motion._gps_position_from_state)
-        control.set_thruster_mode.assert_called_once_with(0, 0)
-        control.set_standby_mode.assert_called_once()
+        self.assertEqual(control.set.call_args.kwargs, {"thrust_pct": 0})
+        control.stop.assert_called_once()
         return headings
 
     def test_accelerates_to_midpoint_then_decelerates_with_no_launch_floor_on_falling_half(self):
@@ -120,7 +123,7 @@ class AccelerationTests(unittest.TestCase):
             acceleration.feedback(state, lambda _: motion.load_route(motion.DEFAULT_ROUTE)[1])
 
     def test_acceleration_route_must_have_room_for_both_halves(self):
-        with patch.object(motion, "MissionControl") as connect:
+        with patch.object(motion.MissionControl, "connect") as connect:
             with self.assertRaisesRegex(ValueError, "longer than twice"):
                 motion.run("acceleration", arrival_radius_m=20)
             connect.assert_not_called()
@@ -132,7 +135,7 @@ class AccelerationTests(unittest.TestCase):
         mc.state.return_value = {"commands_enabled": True, "gps_ready": True}
         mc.recording_batch.return_value.__enter__.return_value = {"directory": "test-batch"}
         control = mc.control.return_value.__enter__.return_value
-        with (patch.object(motion, "MissionControl", return_value=mc),
+        with (patch.object(motion.MissionControl, "connect", return_value=mc),
               patch.object(acceleration, "feedback"),
               patch.object(motion, "_run_acceleration_and_recover") as run):
             motion.run("acceleration", arrival_radius_m=5)

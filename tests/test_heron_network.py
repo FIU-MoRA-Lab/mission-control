@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from boats.heron.backend.mavlink import network
+from boats.bluerobotics.backend.mavlink import network
 
 
 class HeronNetworkTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class HeronNetworkTests(unittest.TestCase):
 
     def test_admin_command_is_quoted_and_password_is_owned_by_macos(self):
         with patch.object(network, "_run") as run:
-            network._run_admin_macos(["networksetup", "-setmanual", "Heron's LAN", network.GCS_IP, network.GCS_NETMASK])
+            network._run_admin_macos(["networksetup", "-setmanual", "Heron's LAN", network.current_profile().gcs_ip, network.current_profile().gcs_netmask])
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[:2], ["osascript", "-e"])
         self.assertTrue(cmd[2].endswith(" with administrator privileges"))

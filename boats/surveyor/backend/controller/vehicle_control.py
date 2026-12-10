@@ -43,7 +43,13 @@ class SurveyorController:
         self._connection_generation = 0
 
     def _record(self, event, **data):
-        return self.recorder.record(event, **data) if self.recorder else True
+        if self.recorder is None:
+            return True
+        try:
+            return self.recorder.record(event, **data)
+        except Exception as exc:
+            self.recorder.error = f"Surveyor recording failed: {type(exc).__name__}: {exc}"
+            return False
 
     def connect(self):
         with self._commands:
@@ -150,8 +156,6 @@ class SurveyorController:
             raise RuntimeError("This Surveyor link does not have control authority. Use the primary command port (8001 on this boat) or hand control to this operator.")
         if gps and not self._gps_ready(now):
             raise RuntimeError("A fresh GPS fix is required for this mode")
-        if self.recorder and self.recorder.error:
-            raise RuntimeError(f"Surveyor recording failed: {self.recorder.error}")
 
     def _send(self, body, *, motion=False, gps=False, stop=False, preserve_control=False):
         with self._commands:
@@ -167,11 +171,7 @@ class SurveyorController:
                     self._require_control(gps)
                 command = dict(id=uuid.uuid4().hex, body=body, outcome="requested", requested_ns=time.time_ns())
                 self._last_command = command
-            admitted = self._record("command_requested", **command)
-            if not admitted and not stop:
-                with self._lock:
-                    command.update(outcome="rejected", error="Could not record command request")
-                raise RuntimeError("Could not record Surveyor command request")
+            self._record("command_requested", **command)
             try:
                 raw = self.transport.send_body(body)
             except (OSError, RuntimeError) as exc:
@@ -286,8 +286,7 @@ class SurveyorController:
                 reason = ("lease_expired" if now >= self._control_until else
                           "status_stale" if not self._fresh("PSEAD", now) else
                           "control_authority_lost" if self._values.get("link_has_control") is False else
-                          "gps_unavailable" if self._needs_gps and not self._gps_ready(now) else
-                          "recording_failed" if self.recorder and self.recorder.error else None)
+                          "gps_unavailable" if self._needs_gps and not self._gps_ready(now) else None)
                 if reason is None:
                     return
                 self._control_until = None

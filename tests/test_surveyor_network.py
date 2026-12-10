@@ -49,7 +49,7 @@ class SurveyorNetworkTests(unittest.TestCase):
         from backend.launch import main
         with patch('sys.argv', ['mission-control', '--boat', 'surveyor']), \
              patch.object(network, 'ensure_gcs_ip', return_value=False) as setup, \
-             patch('boats.heron.backend.mavlink.network.ensure_gcs_ip') as heron, \
+             patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip') as heron, \
              patch('backend.launch.launch_viewer') as viewer:
             with self.assertRaises(SystemExit) as result:
                 main()

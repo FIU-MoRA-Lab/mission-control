@@ -270,12 +270,15 @@ class SurveyorControllerTests(unittest.TestCase):
         controller.close()
         self.assertEqual(transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,L,0,0,0,"])
 
-    def test_recording_failure_blocks_motion_but_allows_standby(self):
+    def test_recording_failure_does_not_block_motion_or_renewal(self):
         self.controller.recorder = Mock(error="disk full")
-        with self.assertRaises(RuntimeError):
-            self.controller.set_thruster_mode(10, 0)
+        self.controller.set_thruster_mode(10, 0)
+        self.controller.renew_control()
+        self.controller.expire_controls()
+        self.assertFalse(self.controller.snapshot()["stop_latched"])
+        self.assertEqual(self.controller.snapshot()["recording_error"], "disk full")
         self.controller.set_standby_mode()
-        self.assertEqual(self.transport.sent, ["PSEAC,L,0,0,0,"])
+        self.assertEqual(self.transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,L,0,0,0,"])
 
 
 class SurveyorWireCommandTests(unittest.TestCase):
@@ -362,6 +365,21 @@ class SurveyorRuntimeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runtime.start()
 
+    def test_recorder_open_failure_does_not_prevent_connection_or_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = SurveyorRecorder(Path(tmp) / "events.jsonl")
+            transport = ScriptedTransport()
+            controller = SurveyorController(transport=transport, recorder=recorder, allow_commands=True)
+            with patch.object(recorder, "open", side_effect=OSError("disk full")):
+                with ControllerRuntime(controller) as runtime:
+                    transport.inputs.put(STATUS)
+                    self.wait_for(lambda: runtime.snapshot()["status_fresh"])
+                    controller.set_thruster_mode(10, 0)
+                    controller.renew_control()
+                    self.assertIn("disk full", runtime.snapshot()["recording_error"])
+                    self.assertFalse(runtime.snapshot()["stop_latched"])
+                    self.assertEqual(transport.sent, ["PSEAC,T,0,10,0,"])
+
     def test_silent_connection_is_replaced(self):
         transport = ScriptedTransport()
         controller = SurveyorController(transport=transport, stale_after=0.05)
@@ -426,6 +444,32 @@ class SurveyorRuntimeTests(unittest.TestCase):
 
 
 class SurveyorRecordingTests(unittest.TestCase):
+    def test_paused_recording_and_queue_failure_do_not_block_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = SurveyorRecorder(Path(tmp) / "events.jsonl")
+            recorder.open()
+            transport = ScriptedTransport()
+            controller = SurveyorController(transport=transport, recorder=recorder, allow_commands=True)
+            self.addCleanup(recorder.close)
+            self.addCleanup(controller.close)
+            controller.connect()
+            controller.accept_sentence(STATUS)
+            self.assertFalse(recorder.recording)
+            controller.set_thruster_mode(10, 0)
+            self.assertEqual(transport.sent, ["PSEAC,T,0,10,0,"])
+            recorder.set_recording(True)
+            with patch.object(recorder._queue, "put_nowait", side_effect=queue.Full):
+                controller.set_thruster_mode(20, 0)
+            self.assertIn("Full", recorder.error)
+            self.assertEqual(transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,T,0,20,0,"])
+            recorder.set_recording(False)
+            controller.set_thruster_mode(30, 0)
+            controller.renew_control()
+            controller.expire_controls()
+            self.assertFalse(controller.snapshot()["stop_latched"])
+            controller.set_standby_mode()
+            self.assertEqual(transport.sent[-1], "PSEAC,L,0,0,0,")
+
     def test_queue_failure_keeps_partial_recording_and_reports_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             recorder = SurveyorRecorder(Path(tmp) / "events.jsonl")

@@ -23,10 +23,41 @@ Run commands from the repository root after following the [installation instruct
 In demo mode, enable **Edit route** in the FIU map, add waypoints, and select
 **Start Mission** to simulate navigation. Close the app through its window.
 For live use, configure the vehicle network first; inspect the network helper
-with `uv run python -m boats.heron.backend.mavlink.network --dry-run`.
+with `uv run python -m boats.bluerobotics.backend.mavlink.network --dry-run`.
 Do not share a MAVLink listening port between processes.
 
 Python and Rust pin Rerun to 0.38.1; upgrade them together.
+
+## Embedded terminal
+
+Select **Terminal** in the header to open a resizable drawer with your normal
+shell. It starts in the repository with the app's Python interpreter directory
+on PATH and the repository on PYTHONPATH. Run any ordinary script, module,
+interactive Python session, or shell command:
+
+```sh
+python my_script.py --my-option value
+python -m my_package
+python
+```
+
+Scripts can use the appropriate boat SDK's `MissionControl.connect()` without
+specifying an endpoint. The terminal supplies a private connection descriptor for
+this window: `MISSION_CONTROL_ENDPOINT_FILE` for Heron/BlueBoat, or
+`SURVEYOR_ENDPOINT_FILE` for Surveyor. `MISSION_CONTROL_BOAT` identifies the boat.
+There is no required script entry point, experiment mapping, or file location.
+Shell startup files can override the supplied environment; retain these variables
+and the project's Python directory if you customize your shell configuration.
+
+**Hide** preserves the shell and running scripts. **Ctrl+C** interrupts the
+foreground command; exiting the shell exposes **New shell**. Copy/paste uses the
+usual platform shortcuts (Cmd+C/V on macOS, Ctrl+Shift+C/V elsewhere). **Escape
+remains the vehicle kill switch**, including while the terminal has focus.
+Quit the app to close its terminal PTY. Commands explicitly detached by the user
+have ordinary shell lifecycle behavior. Terminal commands run with your local
+user permissions. Existing backend ownership, control expiry, and explicit live
+mode requirements still apply; interrupting a script alone does not guarantee
+cancellation of backend-owned work. Use the vehicle stop controls when needed.
 
 ## Run the standalone logger
 
@@ -59,7 +90,7 @@ QGC forwarding supplies vehicle messages; recording QGC's outgoing commands
 requires a router/mirror feed containing that direction.
 
 Received messages retain onboard time when available, with arrival time stored
-separately. See [writer APIs, clocks and QGC setup](../boats/heron/backend/logger/README.md).
+separately. See [writer APIs, clocks and QGC setup](../boats/bluerobotics/backend/logger/README.md).
 
 ## Manual control and backend health
 
@@ -341,12 +372,12 @@ atomically replaces the original. Optimization or verification failures leave
 the original unchanged and report an error:
 
 ```sh
-uv run python -m boats.heron.backend.logger.compact /path/to/recording.rrd
+uv run python -m boats.bluerobotics.backend.logger.compact /path/to/recording.rrd
 ```
 
 `MISSION_CONTROL_DATA_DIR` overrides the automatic recording
-output root; `MISSION_CONTROL_LOG_DIR` overrides the log root for all formats
-(legacy `HERON_LOG_DIR` also works). Automatic replay and filtered RRD exports
+output root; `MISSION_CONTROL_LOG_DIR` overrides the log root for all formats.
+Automatic replay and filtered RRD exports
 also get their own folders beneath this root. No separate `recordings/` or
 `blueprints/` folder is generated. Basemap cache files use the OS cache directory
 for `mission-control`; `MISSION_CONTROL_CACHE_DIR` overrides the cache location.
@@ -360,7 +391,7 @@ The Mac needs `ffmpeg` on its PATH. The boat needs the onboard
 `mission-control-camera` systemd service. Install it once from your terminal:
 
 ```sh
-uv run python -m boats.heron.backend.camera_service install
+uv run python -m boats.bluerobotics.backend.camera_service install
 ```
 
 SSH prompts for the Pi's password if an accepted SSH key is not available.
@@ -378,14 +409,14 @@ its container. This supports the raw-only webcam even on the boat's older
 BlueOS camera manager, which rejected a raw RTSP stream.
 
 ```sh
-uv run python -m boats.heron.backend.camera_service status
-uv run python -m boats.heron.backend.camera_service logs
-uv run python -m boats.heron.backend.camera_service restart
-uv run python -m boats.heron.backend.camera_service stop
+uv run python -m boats.bluerobotics.backend.camera_service status
+uv run python -m boats.bluerobotics.backend.camera_service logs
+uv run python -m boats.bluerobotics.backend.camera_service restart
+uv run python -m boats.bluerobotics.backend.camera_service stop
 # Optional installation settings (defaults shown):
-uv run python -m boats.heron.backend.camera_service install --host pi@192.168.2.2 --device /dev/video0 --container blueos-core --port 5601
+uv run python -m boats.bluerobotics.backend.camera_service install --host pi@192.168.2.2 --device /dev/video0 --container blueos-core --port 5601
 # Use another supported capture rate if needed:
-uv run python -m boats.heron.backend.camera_service install --fps 25
+uv run python -m boats.bluerobotics.backend.camera_service install --fps 25
 ```
 
 Configuration lives on the Pi at `/etc/mission-control/camera.json`; the unit is

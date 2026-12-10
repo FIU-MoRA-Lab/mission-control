@@ -12,15 +12,15 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 from mcap.reader import make_reader
-from boats.heron.backend.controller.runtime import ControllerRuntime
-from boats.heron.backend.controller.vehicle_control import VehicleController
-from boats.heron.backend.logger.session_recorder import SessionRecorder
-from boats.heron.backend.mapping.constraints import OperatingArea, waypoint, xy
-from boats.heron.backend.control.planning import Waypoint, Plan, Leg, LinearThrottleRamp, ConstantThrottle
-from boats.heron.backend.control.adapter import Adapter, PARAMETERS
+from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.logger.session_recorder import SessionRecorder
+from boats.bluerobotics.backend.mapping.constraints import OperatingArea, waypoint, xy
+from boats.bluerobotics.backend.control.planning import Waypoint, Plan, Leg, LinearThrottleRamp, ConstantThrottle
+from boats.bluerobotics.backend.control.adapter import Adapter, PARAMETERS
 from backend.bridge.http_server import make_server
-from boats.heron.backend.sdk import MissionControl
-from boats.heron.backend.sdk.discovery import publish_endpoint
+from boats.bluerobotics.backend.sdk import MissionControl
+from boats.bluerobotics.backend.sdk.discovery import publish_endpoint
 
 ORIGIN = Waypoint(25.758,-80.374)
 
@@ -311,9 +311,9 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(restored["waypoints"],points)
 
     def test_fractional_ramp_survives_initial_neutral_in_plot_snapshots(self):
-        from boats.heron.backend.logger.rrd_logger import RrdLogger
-        from boats.heron.visualization.live import RerunTelemetry
-        from boats.heron.visualization.viewer_stream import ViewerStream
+        from boats.bluerobotics.backend.logger.rrd_logger import RrdLogger
+        from boats.bluerobotics.visualization.live import RerunTelemetry
+        from boats.bluerobotics.visualization.viewer_stream import ViewerStream
         from rerun.chunk import RrdReader
         import pyarrow as pa
         path = Path(self.temp.name)/"fractional.rrd"
@@ -342,9 +342,9 @@ class ControlTests(unittest.TestCase):
             self.assertAlmostEqual(actual,expected)
 
     def test_acceleration_and_four_straight_cases_reach_east_before_they_complete(self):
-        from boats.heron.experiments.motion._common import HOME, END
-        from boats.heron.backend.batch import discover
-        entries = discover([Path(__file__).resolve().parents[1]/'boats/heron/experiments'])[:5]
+        from boats.bluerobotics.experiments.motion._common import HOME, END
+        from boats.bluerobotics.backend.batch import discover
+        entries = discover([Path(__file__).resolve().parents[1]/'boats/bluerobotics/experiments'])[:5]
         service = self.service
         class Handle:
             def wait_until_finished(inner):
@@ -628,8 +628,8 @@ if __name__ == "__main__": unittest.main()
 
 class RecordingCloseRaceTests(unittest.TestCase):
     def test_late_source_sample_after_close_does_not_write_closed_destination(self):
-        from boats.heron.backend.control.recording import RunRecording
-        from boats.heron.backend.logger.records import input_record
+        from boats.bluerobotics.backend.control.recording import RunRecording
+        from boats.bluerobotics.backend.logger.records import input_record
         with tempfile.TemporaryDirectory() as tmp:
             source = SessionRecorder(Path(tmp)/'source.mcap',formats=('mcap',))
             source.open()

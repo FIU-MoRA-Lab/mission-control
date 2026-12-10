@@ -3,8 +3,7 @@
 Start Mission Control with ``uv run mission-control --boat surveyor`` first.
 The mission is mirrored into that workspace so the map shows its route preview.
 """
-from boats.surveyor.backend.controller.missions import Route, Waypoint
-from boats.surveyor.backend.sdk import MissionControl
+from boats.surveyor.backend.sdk import MissionControl, Route, Waypoint
 
 
 ROUTE = Route(
@@ -21,7 +20,7 @@ ROUTE = Route(
 
 
 def main():
-    with MissionControl() as mc:
+    with MissionControl.connect() as mc:
         state = mc.state()
         if not state.get("commands_enabled"):
             raise RuntimeError("Surveyor backend is read-only; enable commands before running")

@@ -157,6 +157,21 @@ impl MissionControl {
                 self.surveyor_power_control(ui, device, enabled);
             }
         });
+        if let Some(sources) = self.state["telemetry_sources"].as_object() {
+            ui.collapsing("Native telemetry recording", |ui| {
+                for (name, source) in sources {
+                    let connected = source["connected"].as_bool().unwrap_or(false);
+                    let age = source["age_s"].as_f64();
+                    let status = if !connected { "disconnected" } else if age.is_none() {
+                        "waiting for data"
+                    } else if age.unwrap_or(0.0) > 3.0 { "no recent data" } else { "receiving" };
+                    ui.label(format!("{} · {} · {:.0} bytes/s", name.to_uppercase(), status,
+                        source["bytes_per_second"].as_f64().unwrap_or(0.0)));
+                    if let Some(error) = source["error"].as_str() { ui.small(error); }
+                }
+                ui.small("Records incoming device bytes at their native rate when recording is active.");
+            });
+        }
         if let Some(sensors) = self.state["sensors"].as_object() {
             ui.collapsing("Sensor health", |ui| {
                 for (name, sensor) in sensors {

@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 from backend.launch import main
 from backend.mapping.blueprint import map_view
 from backend.paths import ASSETS
-from boats.heron import paths
-from boats.heron.backend.sdk.discovery import endpoint_path
+from boats.bluerobotics import paths
+from boats.bluerobotics.backend.sdk.discovery import endpoint_path
 
 
 class BoatSelectionTests(unittest.TestCase):
@@ -19,9 +19,9 @@ class BoatSelectionTests(unittest.TestCase):
         process = Mock()
         process.wait.return_value = 0
         with patch('sys.argv', ['mission-control', '--boat', 'heron', '--demo']), \
-             patch('boats.heron.backend.mavlink.network.ensure_gcs_ip', return_value=True) as setup, \
+             patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip', return_value=True) as setup, \
              patch('backend.launch.launch_viewer', return_value=process) as launch:
-            launch.side_effect = lambda *args: (setup.assert_called_once_with(), process)[1]
+            launch.side_effect = lambda *args: (setup.assert_not_called(), process)[1]
             with self.assertRaises(SystemExit) as result:
                 main()
         self.assertEqual(result.exception.code, 0)
@@ -31,7 +31,7 @@ class BoatSelectionTests(unittest.TestCase):
         for boat in ('unknown',):
             with self.subTest(boat=boat), \
                  patch('sys.argv', ['mission-control', '--boat', boat]), \
-                 patch('boats.heron.backend.mavlink.network.ensure_gcs_ip') as setup, \
+                 patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip') as setup, \
                  patch('boats.surveyor.backend.searobotics.network.ensure_gcs_ip', return_value=True) as surveyor_setup, \
                  patch('backend.launch.launch_viewer') as launch, \
                  contextlib.redirect_stderr(io.StringIO()) as error:
@@ -48,7 +48,7 @@ class BoatSelectionTests(unittest.TestCase):
         process.wait.return_value = 0
         with patch('sys.argv', ['mission-control', '--boat', 'surveyor', '--host', '127.0.0.1', '--no-sensors']), \
              patch('boats.surveyor.backend.searobotics.network.ensure_gcs_ip', return_value=True) as setup, \
-             patch('boats.heron.backend.mavlink.network.ensure_gcs_ip') as heron, \
+             patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip') as heron, \
              patch('backend.launch.launch_viewer', return_value=process) as launch:
             def window(args):
                 setup.assert_called_once_with()
@@ -63,7 +63,7 @@ class BoatSelectionTests(unittest.TestCase):
     def test_surveyor_experiments_do_not_dispatch_to_heron(self):
         with patch('sys.argv', ['mission-control', '--boat', 'surveyor', 'run', 'cases']), \
              patch('boats.surveyor.backend.searobotics.network.ensure_gcs_ip', return_value=True), \
-             patch('boats.heron.backend.batch.main') as batch, \
+             patch('boats.bluerobotics.backend.batch.main') as batch, \
              patch('backend.launch.launch_viewer') as launch, \
              contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as result:
@@ -76,8 +76,8 @@ class BoatSelectionTests(unittest.TestCase):
         for args in (['--boat', 'heron', 'run', 'cases', '--list'],
                      ['run', 'cases', '--boat', 'heron', '--list']):
             with self.subTest(args=args), patch('sys.argv', ['mission-control', *args]), \
-                 patch('boats.heron.backend.mavlink.network.ensure_gcs_ip') as setup, \
-                 patch('boats.heron.backend.batch.main', return_value=0) as batch, \
+                 patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip') as setup, \
+                 patch('boats.bluerobotics.backend.batch.main', return_value=0) as batch, \
                  patch('backend.launch.launch_viewer') as launch:
                 with self.assertRaises(SystemExit) as result:
                     main()
@@ -91,8 +91,8 @@ class BoatSelectionTests(unittest.TestCase):
                         ['--attach'], ['--connection', 'udpout:127.0.0.1:14551']):
             with self.subTest(options=options), \
                  patch('sys.argv', ['mission-control', 'run', 'cases', '--boat', 'heron', *options]), \
-                 patch('boats.heron.backend.mavlink.network.ensure_gcs_ip', return_value=True) as setup, \
-                 patch('boats.heron.backend.batch.main') as batch, \
+                 patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip', return_value=True) as setup, \
+                 patch('boats.bluerobotics.backend.batch.main') as batch, \
                  patch('backend.launch.launch_viewer') as launch:
                 def run(args):
                     setup.assert_called_once_with()
@@ -108,8 +108,8 @@ class BoatSelectionTests(unittest.TestCase):
         for args in ([], ['run', 'cases']):
             with self.subTest(args=args), \
                  patch('sys.argv', ['mission-control', '--boat', 'heron', *args]), \
-                 patch('boats.heron.backend.mavlink.network.ensure_gcs_ip', return_value=False) as setup, \
-                 patch('boats.heron.backend.batch.main') as batch, \
+                 patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip', return_value=False) as setup, \
+                 patch('boats.bluerobotics.backend.batch.main') as batch, \
                  patch('backend.launch.launch_viewer') as launch:
                 with self.assertRaises(SystemExit) as result:
                     main()
@@ -122,7 +122,7 @@ class BoatSelectionTests(unittest.TestCase):
         process = Mock()
         process.wait.return_value = 0
         with patch('sys.argv', ['mission-control']), \
-             patch('boats.heron.backend.mavlink.network.ensure_gcs_ip', return_value=True) as setup, \
+             patch('boats.bluerobotics.backend.mavlink.network.ensure_gcs_ip', return_value=True) as setup, \
              patch('backend.launch.launch_viewer', return_value=process):
             with self.assertRaises(SystemExit):
                 main()
@@ -131,7 +131,7 @@ class BoatSelectionTests(unittest.TestCase):
     def test_state_and_default_recordings_are_scoped_to_heron(self):
         with tempfile.TemporaryDirectory() as tmp, \
              patch.dict(os.environ, {'MISSION_CONTROL_DATA_DIR': tmp}, clear=True):
-            self.assertEqual(paths.data_directory(), Path(tmp) / 'boats' / 'heron')
+            self.assertEqual(paths.data_directory(), Path(tmp) / 'state' / 'heron')
             self.assertEqual(paths.log_directory(), Path(tmp) / 'logs' / 'heron')
             self.assertEqual(endpoint_path(), paths.data_directory() / '.mission-control' / 'connection.json')
             self.assertEqual(paths.ASSETS, ASSETS)

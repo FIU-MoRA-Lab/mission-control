@@ -1,9 +1,10 @@
 //! Launch the native frontend: Rerun host, Python bridge, and custom egui application.
-#[path = "../boats/heron/frontend/app.rs"]
+#[path = "../boats/bluerobotics/frontend/app.rs"]
 mod app;
-#[path = "../boats/heron/frontend/bridge/mod.rs"]
+#[path = "../boats/bluerobotics/frontend/bridge/mod.rs"]
 mod bridge;
 mod custom_map;
+mod terminal;
 mod ui;
 mod viewer;
 
@@ -28,7 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Mission Control · native ground station\n\nUsage: mission-control [--boat heron|surveyor] [OPTIONS]\n\nShared: --recording PATH --fiu-root PATH\nHeron: --demo --connection MAVLINK_URL --mission-file PATH\nSurveyor: --host HOST --port PORT --log PATH --no-sensors\n\nOne boat per app instance, with the same map, camera, vehicle controls and recordings workspace. Boat protocols and plot fields remain independent."
+                    "Mission Control · native ground station\n\nUsage: mission-control [--boat heron|blueboat|surveyor] [OPTIONS]\n\nShared: --recording PATH --fiu-root PATH\nHeron/BlueBoat: --demo --connection MAVLINK_URL --mission-file PATH\nSurveyor: --host HOST --port PORT --log PATH --no-sensors\n\nOne boat per app instance, with the same map, camera, vehicle controls and recordings workspace. Boat protocols and plot fields remain independent."
                 );
                 return Ok(());
             }
@@ -37,8 +38,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--boat" => match input.next().as_deref() {
                 Some("heron") => boat = "heron",
+                Some("blueboat") => boat = "blueboat",
                 Some("surveyor") => boat = "surveyor",
-                _ => return Err("--boat requires heron or surveyor".into()),
+                _ => return Err("--boat requires heron, blueboat or surveyor".into()),
             },
             "--demo" => args.push(arg),
             "--connection" | "--mission-file" | "--fiu-root" => {
@@ -54,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     re_log::setup_logging();
-    if boat == "heron"
+    if boat != "surveyor"
         && args
             .iter()
             .any(|arg| matches!(arg.as_str(), "--host" | "--port" | "--log" | "--no-sensors"))
@@ -97,6 +99,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = eframe::run_native(
         if boat == "surveyor" {
             "Mission Control · Surveyor"
+        } else if boat == "blueboat" {
+            "Mission Control · BlueBoat"
         } else {
             "Mission Control · Heron"
         },

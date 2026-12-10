@@ -91,6 +91,18 @@ class MissionTests(unittest.TestCase):
         self.assertNotIn("PSEAC,W,0,0,0,", self.transport.sent)
         self.assertEqual(self.transport.sent, upload_bodies(route()))
 
+    def test_recording_failure_does_not_abort_upload_or_mission_execution(self):
+        self.controller.recorder = Mock(error="disk full")
+        self.controller.recorder.record.side_effect = OSError("disk full")
+        identifier = self.upload()
+        self.position("2545.0000")
+        self.call("mission_start", mission_id=identifier)
+        self.controller.accept_sentence(frame("PSEAD,W,0,20,0,,,1,1"))
+        self.backend._tick()
+        self.assertEqual(self.backend.state()["mission"]["status"], "running")
+        self.assertFalse(self.backend.state()["stop_latched"])
+        self.assertIn("disk full", self.backend.state()["recording_error"])
+
     def test_start_requires_upload_and_gps(self):
         identifier = self.call("route_upload", **route().to_dict())["mission"]["id"]
         with self.assertRaises(RuntimeError):

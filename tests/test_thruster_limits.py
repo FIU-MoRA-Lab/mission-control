@@ -9,14 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from pymavlink import mavutil
-from boats.heron.backend.controller.thruster_limits import ThrusterLimits, endpoints
+from boats.bluerobotics.backend.controller.thruster_limits import ThrusterLimits, endpoints
 
 
 class ThrusterLimitTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.path_patch = patch("boats.heron.backend.controller.thruster_limits.data_directory", return_value=Path(self.temp.name))
+        self.path_patch = patch("boats.bluerobotics.backend.controller.thruster_limits.data_directory", return_value=Path(self.temp.name))
         self.path_patch.start()
         self.addCleanup(self.path_patch.stop)
         self.vehicle = {"MOT_PWM_TYPE": 0}
@@ -121,7 +121,7 @@ class ThrusterLimitTests(unittest.TestCase):
         self.controller._control_parameters = {key: (value, 0) for key, value in self.vehicle.items()}
         self.controller.transport.send = lambda *args: None
         clock = iter([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
-        with patch("boats.heron.backend.controller.thruster_limits.time.monotonic", side_effect=lambda: next(clock)):
+        with patch("boats.bluerobotics.backend.controller.thruster_limits.time.monotonic", side_effect=lambda: next(clock)):
             with self.assertRaisesRegex(ValueError, "did not confirm"):
                 self.limits._exchange({"SERVO1_MAX": 1900})
 
@@ -141,9 +141,9 @@ class ThrusterLimitTests(unittest.TestCase):
                          {"SERVO1_MIN": 1270, "SERVO1_MAX": 1720})
 
     def test_runtime_routes_commands_and_blocks_driving_during_confirmation(self):
-        from boats.heron.backend.controller.runtime import ControllerRuntime
-        from boats.heron.backend.controller.vehicle_control import VehicleController
-        from boats.heron.backend.logger.session_recorder import SessionRecorder
+        from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+        from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+        from boats.bluerobotics.backend.logger.session_recorder import SessionRecorder
         controller = VehicleController(recorder=SessionRecorder(auto_path=False, formats=("mcap",)))
         runtime = ControllerRuntime(controller, SimpleNamespace(last_error=""), inputs=False)
         with patch.object(controller.thruster_limits, "start") as start:

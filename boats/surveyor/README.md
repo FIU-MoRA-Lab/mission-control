@@ -68,8 +68,21 @@ The joystick mapping is the same as Heron's: left-stick Y controls normalized
 thrust and right-stick X controls normalized differential thrust. Each axis is
 converted to its full percentage range independently, up to +/-100%.
 The display uses Heron's independent nonblocking 120 Hz latest-input pipe;
-manual command transmission samples the newest HID state at 50 Hz (20 ms
+manual command transmission samples the newest HID state at 20 Hz (50 ms
 nominal interval), separately from visualization and 20 Hz input recording.
+This is the laptop transmission schedule. Offline inspection of the installed
+`asv121` identified a separate nominal 5 Hz gate for forwarding routine thrust
+and differential targets to the low-level controller; the passive port-8002
+recording measured approximately 4.8 Hz. The application's 20 Hz default does
+not establish 20 Hz target application at the motors. The derivation and evidence are in
+[Onboard computer architecture](ONBOARD_COMPUTER_ARCHITECTURE.md#thrust-and-differential-command-rates).
+The [December 2 command-rate investigation](CONTROL_COMMAND_RATE_INVESTIGATION_2026-12-02.md)
+documents the low-level nominal 20 Hz thrust schedule and offline 10/20 Hz
+forwarding candidates. The [20 Hz implementation record](CONTROL_RATE_UPDATE_2026-12-02.md)
+documents the SDK/joystick change and the prepared onboard candidate, which
+has not been installed or hardware-tested.
+That record also documents the latest measured input delay, the proposed
+onboard deployment scope, validation steps, and rollback procedure.
 Missed deadlines do not queue or replay old targets. TCP uses `TCP_NODELAY` on
 every connection to avoid batching small control sentences. This reduces app-side
 latency; it does not alter onboard motor direction-change dwell or make physical
@@ -99,6 +112,12 @@ its backend, finalizes files and removes its connection record. Standalone API
 commands below remain read-only unless `--allow-commands` is explicitly provided.
 
 ## Connection layer
+
+For the onboard process diagram, startup sequence, port map, file inventory,
+and the distinction between native device rates and operator reporting, see
+[Onboard computer architecture](ONBOARD_COMPUTER_ARCHITECTURE.md). The
+[controller telemetry update record](CONTROLLER_TELEMETRY_UPDATE_2026-11-24.md)
+documents the saved original installation and the unchanged onboard settings.
 
 Like Heron's `backend/mavlink/`, `backend/searobotics/` separates endpoint settings,
 transport, and telemetry decoding. Surveyor uses NMEA-style ASCII sentences over
@@ -232,7 +251,7 @@ not run a watchdog thread themselves.
 Motion commands require a fresh `PSEAD` status (default maximum age: 3 seconds).
 All motion modes require a caller heartbeat through `renew_control()` or new
 commands within the default 0.75-second lease. Expired control, lost GPS during
-navigation, stale status, or recording failure triggers one best-effort standby
+navigation, stale status, or lost control authority triggers one best-effort standby
 request and latches the stop. A new command cannot revive an expired lease;
 reset explicitly after resolving the cause. `reset_stop()` sends no command.
 
@@ -257,6 +276,76 @@ and `events.rrd` beside one another. Default logs go to
 `logs/surveyor/<UTC-session-id>/events.jsonl`, respecting `MISSION_CONTROL_DATA_DIR`.
 Pass an explicit `SurveyorRecorder(path)` to the controller to select a destination.
 `ControllerRuntime(..., record=False)` disables automatic recorder creation.
+
+On the default vessel, the runtime also opens receive-only device connections
+from the verified onboard `COMM.cfg`: low-level controller `8002`, GPS `8200`, thruster bus `8201`, Orientus
+IMU `8204`, battery bus `8205`, and RC interface `8208`. Every incoming byte is
+recorded at its existing native rate, without a polling delay or deduplication.
+Live checks on November 24, 2026 measured GGA/VTG, RC PSEAJ and low-level
+controller PSEAA at **10 Hz**. Low-level PSEAB, PSEAD, PSEAE, PSEAF and PTQM0/1
+arrive at approximately **2 Hz**, while the operator telemetry stream remains
+approximately **1 Hz**. These are rates
+already produced by the installed devices, not a claim that every device has
+been reconfigured to its hardware maximum. The native readers never send data.
+
+`native_stream_bytes` events retain exact base64 bytes, source/host/port,
+connection ID, sequence, byte offset and acquisition timestamps. Concatenate
+decoded payloads in byte-offset order within each connection to reconstruct a
+stream; TCP chunks are not packet boundaries. Binary IMU, battery and thruster
+protocols remain raw, rather than being assigned guessed units or fields.
+Controller/GPS/RC NMEA additionally produces `native_telemetry` events with raw sentences
+and decoded fields. JSONL, MCAP and RRD all retain the native data. MCAP topics
+and RRD paths are grouped under `/surveyor/native/<source>/`; choose **Native
+device telemetry** or **GPS position and quality** to plot decoded native data.
+The **Attitude and motion**, **Heading and course**, **Battery and power** and
+**Control chain** presets also include native controller fields.
+
+Recordings retain **both** GPS feeds independently, even though the Python
+SDK selects direct GPS for navigation:
+
+| Feed | JSONL event | MCAP channel | Rerun position channel example |
+| --- | --- | --- | --- |
+| Operator/controller output, approximately 1 Hz | `telemetry` with `sentence_type="GPGGA"` | `/surveyor/telemetry` | `/surveyor/GPGGA/latitude_deg` |
+| Direct GPS, previously measured near 10 Hz | `native_telemetry` with `source="gps"` and `sentence_type="GPGGA"` | `/surveyor/native/gps/native_telemetry` | `/surveyor/native/gps/GPGGA/latitude_deg` |
+
+Longitude, fix quality and other decoded fields follow the same distinct
+paths; speed uses `GPVTG`/`GNVTG`, and `GNGGA` positions retain their talker name.
+Both feeds retain their own acquisition timestamps. The SDK cache does not
+replace, merge, or downsample these recording events; repeated identical
+messages are still recorded. The same separation applies to experiment batches
+while manual recording is paused. Actual rates depend on received data.
+
+Read-only inspection of the installed `asv121` program found that its operator
+publishing loop compares elapsed ticks with one full second before publishing
+the batch (`0xb6ec`–`0xb70c`). This gate is compiled into the program; the
+`PSEAY` handler does not change it. Increasing the operator port's own rate
+would therefore require a verified controller software change/update. Reading
+port `8002` captures controller-generated messages before that slower forwarding
+step, without modifying the onboard software or its control loop.
+
+Native feed state, byte counts, receive age and connection errors are exposed
+in `telemetry_sources` and the UI's **Native telemetry recording** panel.
+Unavailable feeds reconnect independently; their bytes cannot refresh control
+authority, control-link freshness or navigation state. Thrust commands still
+use the primary control connection. Manual Record/Pause/Save and experiment
+batches retain their existing behavior, including fail-visible queue overflow.
+Recording runs independently of vehicle control. Paused, saved, disabled, or
+failed recording does not prevent mode selection, joystick input, SDK control,
+or mission execution, and commands do not automatically resume recording.
+Queue, disk, and writer errors remain visible in `recording_error`; they do
+not reject commands, revoke ownership, latch a stop, or disconnect telemetry.
+Control authority, fresh status/GPS where required, input leases, and stop
+interlocks continue to govern control. Explicit recording operations can
+report failure without disabling control.
+Surveyor autoconnect starts the native readers on the configured boat host,
+including direct GPS on port 8200. Changing `--host` also moves those readers;
+it does not silently disable them. For a different device-port layout, supply
+`SurveyorEndpoints(host=..., telemetry_ports=(("gps", 8200), ...))`. Set
+`telemetry_ports=()` to disable native readers explicitly. Native reader health
+is available in `/sdk/state` under `telemetry_sources`. The backend also exposes
+the latest direct GPS in `navigation`; the Python SDK uses it for navigation
+by default. Operator telemetry remains separate for command authority and
+onboard mission monitoring.
 
 Each JSONL line and MCAP message is one event. A telemetry event keeps the
 complete raw NMEA sentence, its original positional field array, and decoded
@@ -346,6 +435,121 @@ with MissionControl() as mc:
         control.renew()
         control.set_standby_mode()
 ```
+
+### SDK direct GPS navigation
+
+`MissionControl.state()` uses the shared direct GPS reader on the configured
+boat host, port **8200**, by default. Existing SDK consumers of `messages`
+(`GPGGA`/`GNGGA`, `GPVTG`/`GNVTG`), GPS fields in `values`, and `gps_ready`
+therefore receive direct GPS rather than 1 Hz operator positions. GLL vessel-center
+positions are excluded from this view to avoid mixing coordinate references.
+No separate connection in the experiment is needed.
+
+```python
+from boats.surveyor.backend.sdk import MissionControl
+
+with MissionControl.connect() as mc:
+    state = mc.state()
+    nav = state["navigation"]  # Also available as mc.navigation().
+    if nav["ready"]:
+        fix = nav["position"]
+        print(fix["values"]["latitude_deg"], fix["values"]["longitude_deg"])
+        print(fix["source"], fix["port"], fix["sequence"], fix["received_ns"], fix["age_s"])
+```
+
+The direct source was previously measured near **10 Hz**; this is not a
+promise of achieved hardware rate. Polling returns the latest sample and does
+not refresh its timestamp or sequence. Poll often enough to consume new fixes;
+an experiment that reads position only every 2.2 seconds still has that limitation.
+GGA supplies position/quality/UTC time; VTG supplies independently aged speed/course.
+Both `GP` and `GN` talkers are supported. The SDK does not replace magnetic
+heading feedback with GPS course over ground.
+
+A position becomes stale after **0.5 seconds** (five nominal 10 Hz periods).
+No fix, source disconnect, or stale position makes `gps_ready=False` immediately
+on the next read. Invalid/stale position or speed fields are omitted from
+merged `values`; inspect the corresponding message for its age and validity.
+The SDK's `messages` aliases include only the newest fresh, valid position
+and speed messages; historical/stale/invalid samples remain visible in
+`navigation.position`, `navigation.speed`, and `navigation.messages`.
+Malformed messages and repeated identical GGA epochs do not refresh a fix.
+Direct source loss does not silently fall back to operator GPS. Use
+`mc.state(gps_source="operator")` explicitly for the legacy view; direct-mode
+snapshots also retain operator GPS under `operator_navigation`.
+
+The standalone HTTP backend's `/sdk/state` retains its operator `messages`/`values`
+and provides direct samples in the additional `navigation` object. The Python
+SDK projects that object into its familiar navigation fields. The UI workspace
+also uses this direct view for position, speed, fix quality, satellites and
+the map marker/track. Its responses preserve operator GPS in `operator_navigation`.
+Raw HTTP clients should read `navigation` for explicit source provenance.
+The direct cache runs even when
+recording is off, paused, saved, or failing. Control status, link freshness,
+ownership, leases and stop interlocks always remain operator-derived; onboard
+mission execution/arrival monitoring retains its existing operator GPS source.
+Restart the updated backend and restart/reimport SDK clients to load the change.
+
+The live map updates at the direct GPS rate, including while recording is
+paused, and uses each fix's receive timestamp. Operator GGA/GLL messages remain
+in their recording channels but cannot move or clear the main direct-GPS map
+marker. Stale or invalid direct GPS clears position availability instead of
+falling back to operator coordinates. Heading and control status keep their
+existing sources. Both raw GPS feeds remain separately recorded.
+
+### Simple SDK targets
+
+The high-level Surveyor SDK offers Heron-style `set()`, `hold()`, `move()`, and
+`stop()` calls while retaining Surveyor's native units and onboard NMEA modes:
+
+```python
+from boats.surveyor.backend.sdk import MissionControl
+
+with MissionControl.connect() as mc:
+    with mc.control(label="experiment") as control:
+        control.set(thrust_pct=20, thrust_diff_pct=0)  # PSEAC T
+        control.hold(3, thrust_pct=25, heading_deg=90)  # PSEAC C
+        control.move(speed_knots=1.5, heading_deg=90, duration_s=5)  # PSEAC G
+        control.move(thrust_pct=25, heading_deg=180, duration_s=3)  # PSEAC C
+        control.stop()  # Standby for this owner; keeps the scope available.
+```
+
+`set()` accepts exactly one pair: `thrust_pct`/`thrust_diff_pct` (difference defaults to 0),
+`thrust_pct`/`heading_deg`, or `speed_knots`/`heading_deg`. Direct thrust and
+differential thrust are integers in `[-100, 100]`; heading-mode thrust is an
+integer in `[0, 100]`. Magnetic heading is an integer in `[0, 360]`; speed is
+`[0, 7.5]` knots and requires fresh GPS. Values pass to the existing native
+commands without normalization, unit conversion, or an added backend controller.
+The original `set_thruster_mode`, `set_heading_mode`, and `set_speed_mode`
+methods remain available.
+
+`hold(seconds, **target)` and `move(...)` block and refresh native targets at
+`rate_hz` (default 20 Hz). Their duration runs in the calling SDK process;
+completion or interruption requests standby. If the caller
+stalls or disconnects, the existing backend watchdog expires the command and
+latches the stop. `set()` alone still requires explicit renewal before
+`control.lease_s` expires. Successful writes confirm transmission, not measured
+speed or completed travel. Scope `control.stop()` requests standby; global
+`mc.stop()` retains its emergency-stop behavior.
+
+For changing programmatic input, `control.stream(targets)` samples an iterable
+of `set()` argument mappings at a default 20 Hz, then requests standby on
+completion or interruption. It accepts `rate_hz` like `hold()` and `move()`;
+the requested period must be shorter than the control lease. For example:
+
+```python
+with MissionControl.connect() as mc:
+    with mc.control(label="streamed input") as control:
+        control.stream(
+            {"thrust_pct": thrust, "thrust_diff_pct": 0}
+            for thrust in (0, 10, 20, 10, 0)
+        )
+```
+
+Timing runs in the caller. Computation, network, and server work can reduce
+achieved rates. The next input is sampled at the send deadline; missed
+deadlines do not cause a burst of catch-up commands. Single `set()` and native
+mode calls remain immediate, one-command operations. These application rates
+do not change the onboard supervisor's forwarding rate by themselves.
 
 Only one control scope can own the boat. Each scope receives a private capability
 separate from the public owner ID shown in state/logs. Scope exit or client close
@@ -449,7 +653,7 @@ Starting requires a completed upload in the same connection generation plus
 fresh status/GPS. GPS observations already present at start are not counted as
 new progress. Each new GPS sample can advance at most one waypoint. Mode-start
 timeout, execution timeout, lost GPS, unexpected mode changes, stale status,
-recording failure, or connection loss abort execution. Where the same connection
+or connection loss abort execution. Where the same connection
 is still available, failure requests a latched software stop. Reconnecting never
 replays an upload or starts motion; upload again before starting a route.
 After waypoint mode has been observed, station keeping (`R`) at the final
@@ -575,9 +779,9 @@ Sensor workers stop before the event recorder is drained and all three formats
 are finalized.
 
 Sensor failures are logged on status/error changes with bounded retry backoff.
-Recording failures remain visible in the shared `recording_error` and follow
-the controller's existing logging-failure stop policy. Missing sensor hardware
-alone does not trigger that policy.
+Recording failures remain visible in the shared `recording_error` and do not
+affect control or its watchdogs. Missing sensor hardware alone also does not
+disable manual control.
 
 The reference setup describes the Pi at `192.168.0.20`, but supplies no SSH login
 credentials. Live camera/lidar verification requires access to start/check the
@@ -600,6 +804,14 @@ leg. `--max-seconds` is a failure timeout, not a run duration. The only timed
 case is `spin`, which applies zero forward thrust and differential thrust in
 place. Experiments require a connected Surveyor backend started with command
 control enabled; they are live commands and do not simulate the boat.
+
+The runners connect through `MissionControl.connect()` and import their route
+types from the SDK. Spin sends `control.set(thrust_pct=0, thrust_diff_pct=...)`;
+acceleration sends `control.set(thrust_pct=..., heading_deg=...)`. Both check
+fresh GPS feedback between targets and finish with `control.stop()`. Neutral
+pauses also use `stop()` and explicitly renew the scope lease. GPS route runs
+use `upload_route()` and the mission wait methods so arrival, recording and
+recovery remain supervised.
 
 Every experiment command automatically starts an independent recording batch
 **before acquiring control or moving**. No manual Record click is needed.

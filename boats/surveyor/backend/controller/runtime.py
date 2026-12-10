@@ -20,6 +20,13 @@ class ControllerRuntime:
         self._lifecycle = threading.Lock()
         self._closed = False
         self.on_tick = on_tick
+        self.native_telemetry = None
+        from ..searobotics.transport import SurveyorTransport
+        if isinstance(self.controller.transport, SurveyorTransport):
+            from ..searobotics.native_telemetry import NativeTelemetryStreams
+            self.native_telemetry = NativeTelemetryStreams(
+                self.controller.transport.endpoints, self.controller._record,
+                reconnect_delay=reconnect_delay, max_reconnect_delay=max_reconnect_delay)
 
     def start(self):
         with self._lifecycle:
@@ -28,9 +35,14 @@ class ControllerRuntime:
             if self._thread is not None:
                 return self
             if self.controller.recorder:
-                self.controller.recorder.open()
+                try:
+                    self.controller.recorder.open()
+                except Exception as exc:
+                    self.controller.recorder.error = f"Surveyor recording failed: {type(exc).__name__}: {exc}"
             self._thread = threading.Thread(target=self._run, name="surveyor-telemetry", daemon=True)
             self._thread.start()
+            if self.native_telemetry is not None:
+                self.native_telemetry.start()
         return self
 
     def _run(self):
@@ -62,7 +74,13 @@ class ControllerRuntime:
                 delay = min(delay * 2, self.max_reconnect_delay)
 
     def snapshot(self):
-        return self.controller.snapshot()
+        state = self.controller.snapshot()
+        state["telemetry_sources"] = self.native_telemetry.snapshot() if self.native_telemetry is not None else {}
+        state["navigation"] = self.native_telemetry.navigation_snapshot() if self.native_telemetry is not None else dict(
+            source="direct_gps", configured=False, connected=False, ready=False,
+            age_s=None, position=None, speed=None, values={}, messages={},
+            error="Direct GPS reader is unavailable")
+        return state
 
     def close(self):
         with self._lifecycle:
@@ -71,7 +89,12 @@ class ControllerRuntime:
             self._closed = True
             self._stop.set()
             try:
-                self.controller.close()
+                try:
+                    # Active motion must stop before waiting on optional readers.
+                    self.controller.close()
+                finally:
+                    if self.native_telemetry is not None:
+                        self.native_telemetry.close()
             finally:
                 if self._thread is not None:
                     self._thread.join(timeout=5)

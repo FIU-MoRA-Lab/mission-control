@@ -2,10 +2,10 @@
 import unittest
 from unittest.mock import MagicMock, call, patch
 
-from boats.heron.backend.batch import discover
-from boats.heron.paths import ROOT
-from boats.heron.backend.sdk import MissionControl, Waypoint
-from boats.heron.backend.sdk.client import Control
+from boats.bluerobotics.backend.batch import discover
+from boats.bluerobotics.paths import ROOT
+from boats.bluerobotics.backend.sdk import MissionControl, Waypoint
+from boats.bluerobotics.backend.sdk.client import Control
 
 
 class ThrusterSdkTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class ThrusterSdkTests(unittest.TestCase):
         self.assertEqual(self.scope.__exit__.call_args.args[0], RuntimeError)
 
     def test_example_preserves_right_only_bench_settings(self):
-        entry, = discover([ROOT / "boats/heron/experiments/testing"])
+        entry, = discover([ROOT / "boats/bluerobotics/experiments/testing"])
         mc = MagicMock()
         entry.function(mc)
         mc.test_thruster.assert_has_calls([
@@ -78,7 +78,7 @@ class ThrusterSdkTests(unittest.TestCase):
         mc.armed_manual.assert_not_called()
 
     def test_sweep_failure_prevents_further_pulses(self):
-        entry, = discover([ROOT / "boats/heron/experiments/testing"])
+        entry, = discover([ROOT / "boats/bluerobotics/experiments/testing"])
         mc = MagicMock()
         mc.test_thruster.side_effect = RuntimeError("motor test stopped")
         with self.assertRaisesRegex(RuntimeError, "motor test stopped"):

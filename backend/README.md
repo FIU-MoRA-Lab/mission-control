@@ -8,15 +8,15 @@
 | `bridge/validation.py` | Reusable request validation |
 | `mapping/` | Projection, imagery georeferencing, raster tiles and basemap handling |
 
-Heron's controller, MAVLink, SDK, recording tools and managed backend are in
-[`../boats/heron/`](../boats/heron/README.md). Heron's Rerun adapters and layouts are
-in `boats/heron/visualization/`; its lake constraints live with its own configuration.
+The shared controller, MAVLink, SDK, recording tools, managed backend and Rerun
+adapters are in [`boats/bluerobotics/`](../boats/bluerobotics/README.md). Heron
+and BlueBoat have independent settings in `boats/<boat>/settings/`.
 
 ```sh
 uv run mission-control --boat heron --demo
-uv run python -m boats.heron.backend.bridge --demo
-uv run python -m boats.heron.backend.bridge.standalone --help
+uv run python -m boats.bluerobotics.backend.bridge --demo
+uv run python -m boats.bluerobotics.backend.bridge.standalone --help
 ```
 
 The managed bridge is the native frontend's child process, not another GUI.
-Surveyor is reserved but not implemented. See [architecture](../docs/architecture.md).
+Surveyor retains its own controller and SDK under `boats/surveyor/`. See [architecture](../docs/architecture.md).

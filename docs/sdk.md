@@ -6,8 +6,8 @@ starts its own backend automatically; no separate app startup is needed.
 To run experiments from a console while Mission Control is already open:
 
 ```bash
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --attach --mode simulation
-uv run mission-control --boat heron run boats/heron/experiments/motion/02_straight_runs.py --attach --mode live
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --attach --mode simulation
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/02_straight_runs.py --attach --mode live
 ```
 
 `--attach` uses SDK discovery to reuse the running app's backend, vehicle
@@ -26,18 +26,18 @@ cannot be combined with `--attach`. No-GPS testing inherits the running backend'
 setting; `--no-gps` with `--attach` verifies that it was already enabled at startup
 and cannot enable it on an ordinary app.
 
-The `boats/heron/experiments/motion_timed/` cases accept `--seconds 10` to override
+The `boats/bluerobotics/experiments/motion_timed/` cases accept `--seconds 10` to override
 total input time per case, excluding setup and cleanup. Ramp divides this equally
 between acceleration and deceleration; zigzag divides it across four legs;
 straight, turn and spin cases hold constant input for the full duration.
 Without `--only`, each selected case gets that duration. Unsupported experiments
-reject the option. See the [timed suite](../boats/heron/experiments/motion_timed/README.md).
+reject the option. See the [timed suite](../boats/bluerobotics/experiments/motion_timed/README.md).
 
 To start a separate backend instead:
 
 ```bash
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --mode simulation
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --mode simulation --ui
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --mode simulation
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --mode simulation --ui
 ```
 
 The second command attaches the existing UI for live monitoring. Closing that UI
@@ -52,19 +52,19 @@ The layout and controls are unchanged.
 Run one file, choose a log root, or list the order without starting a backend:
 
 ```bash
-uv run mission-control --boat heron run boats/heron/experiments/motion/02_straight_runs.py --mode simulation
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --output-dir ./logs/batches
-uv run mission-control --boat heron run boats/heron/experiments/motion/ --list
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/02_straight_runs.py --mode simulation
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --output-dir ./logs/batches
+uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --list
 ```
 
-Use `boats/heron/experiments/testing/` for [independent timed thruster tests](../boats/heron/experiments/testing/README.md).
-Choose a subfolder to run only that suite; `boats/heron/experiments/` recursively includes both.
+Use `boats/bluerobotics/experiments/testing/` for [independent timed thruster tests](../boats/bluerobotics/experiments/testing/README.md).
+Choose a subfolder to run only that suite; `boats/bluerobotics/experiments/` recursively includes both.
 
 Each file defines an ordinary synchronous function:
 
 ```python
 def run(mc):
-    from boats.heron.backend.sdk import Waypoint
+    from boats.bluerobotics.backend.sdk import Waypoint
     with mc.control(start=Waypoint(25.7581, -80.37365)) as control:
         control.move(speed_mps=0.6, heading_deg=90, duration_s=5)
 ```
@@ -128,10 +128,10 @@ still need to match the vehicle as described below.
 
 For ad hoc scripts that attach to an already running app, start
 `uv run mission-control --boat heron --demo` first, then use `MissionControl.connect()` as
-shown below. The numbered scripts in `boats/heron/experiments/motion/` are the runnable examples.
+shown below. The numbered scripts in `boats/bluerobotics/experiments/motion/` are the runnable examples.
 
 ```python
-from boats.heron.backend.sdk import MissionControl
+from boats.bluerobotics.backend.sdk import MissionControl
 
 with MissionControl.connect() as mc:
     print(mc.state())                 # Does not renew the joystick/UI lease.
@@ -141,11 +141,15 @@ with MissionControl.connect() as mc:
     print(mc.area())                 # Lake geometry and revision.
 ```
 
-The private discovery file is `boats/heron/.mission-control/connection.json`
+The private discovery file is `state/<boat>/.mission-control/connection.json`
 beneath the shared data root, with owner-only permissions. `MISSION_CONTROL_ENDPOINT_FILE` selects an
 explicit descriptor when more than one backend is running. The backend owns the
 vehicle connection; scripts never open a second MAVLink transport. Discovery is
 currently local to the same machine and checkout/data root.
+
+Select BlueBoat for a standalone SDK script by setting
+`MISSION_CONTROL_VEHICLE_PROFILE=blueboat` before importing the shared SDK.
+Heron is the default; normal `--boat` launches select the profile automatically.
 
 ## Movement commands
 
@@ -247,7 +251,7 @@ guarantee of measured motor response. Lower-level `hold()` remains a client
 set/sleep loop with short command expiry.
 Use `start=Waypoint(...)` to initialize simulation, or `mode="live"` to explicitly
 select live control. In no-GPS mode, each call must be shorter than 60 seconds.
-See the [minimal thruster experiment](../boats/heron/experiments/testing/01_thrusters.py).
+See the [minimal thruster experiment](../boats/bluerobotics/experiments/testing/01_thrusters.py).
 
 For an **isolated live bench test**, use
 `mc.test_thruster("right", throttle_pct=99, duration_s=20)` with `--no-gps`.
@@ -259,7 +263,7 @@ checks command acceptance, and confirms disarming on exit. Do not enclose it in
 at completion. Rover temporarily suspends its GCS/throttle/crash failsafes while
 the native test is active. Backend stop/kill/link checks remain active; a lost
 connection leaves the firmware timeout as the bound. See the
-[lab test notes](../boats/heron/experiments/testing/README.md).
+[lab test notes](../boats/bluerobotics/experiments/testing/README.md).
 
 For lower-level control within a scope:
 
@@ -326,7 +330,7 @@ the backend, independently of the script. The first implementation is a small
 lookahead/heading controller; it is not a calibrated dynamics controller.
 
 ```python
-from boats.heron.backend.sdk import Plan, Leg, LinearThrottleRamp, ConstantThrottle
+from boats.bluerobotics.backend.sdk import Plan, Leg, LinearThrottleRamp, ConstantThrottle
 
 A, B, C = mc.routes.get("test-line")
 plan = Plan(
@@ -414,14 +418,14 @@ recording loader. The live viewer remains the existing session recording.
 
 ## Code boundaries
 
-- `boats/heron/backend/sdk/`: synchronous transport, discovery, and small caller conveniences.
-- `boats/heron/backend/control/planning.py`, `navigation.py`: pure path data and guidance.
-- `boats/heron/backend/control/service.py`: ownership, expiry, execution coordination.
-- `boats/heron/backend/control/adapter.py`: normalized demands to MAVLink or simulation.
-- `boats/heron/backend/mapping/constraints.py`: metric geometry and continuous clearance checks.
-- `boats/heron/backend/control/recording.py`, `storage.py`: scoped logs and durable manifests.
+- `boats/bluerobotics/backend/sdk/`: synchronous transport, discovery, and small caller conveniences.
+- `boats/bluerobotics/backend/control/planning.py`, `navigation.py`: pure path data and guidance.
+- `boats/bluerobotics/backend/control/service.py`: ownership, expiry, execution coordination.
+- `boats/bluerobotics/backend/control/adapter.py`: normalized demands to MAVLink or simulation.
+- `boats/bluerobotics/backend/mapping/constraints.py`: metric geometry and continuous clearance checks.
+- `boats/bluerobotics/backend/control/recording.py`, `storage.py`: scoped logs and durable manifests.
 
-The scripts under `boats/heron/experiments/motion/` demonstrate these primitives; no maneuver-specific
+The scripts under `boats/bluerobotics/experiments/motion/` demonstrate these primitives; no maneuver-specific
 classes are part of the core API.
 
 For online replanning, an axes scope can atomically replace its path:
@@ -468,7 +472,7 @@ def run(mc):
 ```
 
 The numbered experiments import coordinates and numeric settings from
-`boats/heron/experiments/motion/corridor.json` through `_common.py`; that module defines no movement
+`boats/<boat>/settings/experiments/corridor.json` through `_common.py`; that module defines no movement
 helpers. Each experiment contains its own positioning and return commands.
 Acceleration and straight cases reach END through their explicit thrust plans.
 Zigzag explicitly navigates to END after its timed maneuver and then returns to
@@ -494,7 +498,7 @@ No firmware arming checks or failsafe parameters are changed.
 
 
 Batch output uses the shared `log_directory()` root, including
-`MISSION_CONTROL_LOG_DIR` / `HERON_LOG_DIR` overrides. Each batch owns both its
+`MISSION_CONTROL_LOG_DIR` overrides. Each batch owns both its
 `session/` backend recordings and `runs/` per-case recordings. `--output-dir`
 remains an explicit override for the batch root. Existing batch folders are not
 moved or rewritten.

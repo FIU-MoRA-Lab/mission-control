@@ -24,23 +24,36 @@ def launch_viewer(args=(), *, attach=None):
 
 def main():
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument('--boat', choices=('heron', 'surveyor'), default='heron')
+    parser.add_argument('--boat', choices=('heron', 'blueboat', 'surveyor'), default='heron')
     selection, args = parser.parse_known_args()
-    if not any(flag in args for flag in ('--help', '-h', '--list')):
+    previous = os.environ.get('MISSION_CONTROL_VEHICLE_PROFILE')
+    os.environ['MISSION_CONTROL_VEHICLE_PROFILE'] = ('blueboat' if selection.boat == 'blueboat' else 'heron')
+    try:
+        return launch_selected(parser, selection, args)
+    finally:
+        if previous is None:
+            os.environ.pop('MISSION_CONTROL_VEHICLE_PROFILE', None)
+        else:
+            os.environ['MISSION_CONTROL_VEHICLE_PROFILE'] = previous
+
+
+def launch_selected(parser, selection, args):
+    offline_demo = selection.boat in ('heron', 'blueboat') and '--demo' in args and args[:1] != ['run']
+    if not offline_demo and not any(flag in args for flag in ('--help', '-h', '--list')):
         if selection.boat == 'surveyor':
             from boats.surveyor.backend.searobotics.network import ensure_gcs_ip
         else:
-            from boats.heron.backend.mavlink.network import ensure_gcs_ip
+            from boats.bluerobotics.backend.mavlink.network import ensure_gcs_ip
         if not ensure_gcs_ip():
             print(f'{selection.boat.title()} network setup failed; Mission Control was not started.', file=sys.stderr)
             raise SystemExit(1)
     if args[:1] == ['run']:
         if selection.boat == 'surveyor':
             parser.error('Surveyor experiments are not integrated yet; launch the app without run.')
-        from boats.heron.backend.batch import main as run_batch
+        from boats.bluerobotics.backend.batch import main as run_batch
         raise SystemExit(run_batch(args[1:]))
-    if selection.boat == 'surveyor':
-        args = ['--boat', 'surveyor', *args]
+    if selection.boat != 'heron':
+        args = ['--boat', selection.boat, *args]
     process = launch_viewer(args)
     try:
         raise SystemExit(process.wait())

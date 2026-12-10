@@ -18,8 +18,8 @@ def output_directory(kind):
     return directory
 
 def log_directory():
-    """One output root for every session format, including legacy overrides."""
-    override = os.environ.get("MISSION_CONTROL_LOG_DIR") or os.environ.get("HERON_LOG_DIR")
+    """One output root for every session format, with an explicit override."""
+    override = os.environ.get("MISSION_CONTROL_LOG_DIR")
     return Path(override).expanduser() if override else data_directory() / "logs"
 
 

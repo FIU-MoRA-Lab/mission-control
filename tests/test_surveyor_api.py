@@ -90,6 +90,25 @@ class OwnershipTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.backend.command("renew", {"id": identifier})
 
+    def test_recorder_failure_does_not_block_acquisition_or_revoke_active_control(self):
+        self.controller.recorder = Mock(error="disk full")
+        self.controller.recorder.record.side_effect = OSError("disk full")
+        identifier = self.acquire()
+        self.backend.command("thruster", dict(id=identifier, thrust=10, thrust_diff=0))
+        self.now += .2
+        self.backend.command("renew", {"id": identifier})
+        self.backend._tick()
+        self.assertEqual(self.backend._owner["id"], identifier)
+        self.assertFalse(self.backend.state()["stop_latched"])
+        self.assertIn("disk full", self.backend.state()["recording_error"])
+        self.backend.command("thruster", dict(id=identifier, thrust=20, thrust_diff=5))
+        self.assertEqual(self.transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,T,0,20,5,"])
+        self.now += .8
+        self.backend._tick()
+        self.assertIsNone(self.backend._owner)
+        self.assertTrue(self.backend.state()["stop_latched"])
+        self.assertEqual(self.transport.sent[-1], "PSEAC,L,0,0,0,")
+
     def test_release_is_idempotent_and_old_scope_cannot_stop_new_owner(self):
         old = self.acquire()
         self.backend.command("thruster", dict(id=old, thrust=10, thrust_diff=0))

@@ -9,7 +9,7 @@ import rerun as rr
 
 from backend.mapping.tiles import RasterTiles
 from backend.mapping.georeference import GeoRaster, mercator_lat
-from boats.heron.visualization.live import RerunTelemetry
+from boats.bluerobotics.visualization.live import RerunTelemetry
 
 ROOT=Path(__file__).resolve().parents[1]
 

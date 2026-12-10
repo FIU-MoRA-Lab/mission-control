@@ -17,6 +17,10 @@ VEHICLE_IP = "192.168.0.50"
 # Verified against live PSEAD operator IDs: 8001 is Primary (1,1),
 # while the reference library's 8003 is Secondary (2,1) on this boat.
 VEHICLE_PORT = 8001
+# Read from this vessel's /searobot/COMM.cfg. These ports mirror device bytes;
+# they are observation-only in Mission Control, including the thruster bus.
+NATIVE_TELEMETRY_PORTS = (("controller", 8002), ("gps", 8200), ("thrusters", 8201), ("imu", 8204),
+                          ("battery", 8205), ("rc", 8208))
 PI_IP = "192.168.0.20"
 DAC_IP = "192.168.0.68"
 SAVED_ADAPTER_MAC = "00:e0:4c:68:0a:36"
@@ -74,10 +78,29 @@ class SurveyorEndpoints:
     camera_url: str = f"http://{PI_IP}:5001/video_feed"
     lidar_url: str = f"http://{PI_IP}:5002/data"
     exo2_url: str = f"http://{DAC_IP}:5000/data"
+    # Native readers follow the configured boat host during autoconnect.
+    # Override the vessel's source/port pairs, or pass () to disable them.
+    telemetry_ports: tuple[tuple[str, int], ...] | None = None
+
+    @property
+    def native_telemetry_ports(self):
+        if self.telemetry_ports is not None:
+            return self.telemetry_ports
+        return tuple((name, port) for name, port in NATIVE_TELEMETRY_PORTS
+                     if port != self.port)
 
     def __post_init__(self):
         if not self.host or not 1 <= self.port <= 65535:
             raise ValueError("A host and TCP port between 1 and 65535 are required")
+        names = set()
+        ports = set()
+        for name, port in self.native_telemetry_ports:
+            if (not isinstance(name, str) or not name.isidentifier() or name in names
+                    or isinstance(port, bool) or not isinstance(port, int)
+                    or not 1 <= port <= 65535 or port == self.port or port in ports):
+                raise ValueError("Native telemetry needs unique source names and device ports separate from control")
+            names.add(name)
+            ports.add(port)
         for url in (self.camera_url, self.lidar_url, self.exo2_url):
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:

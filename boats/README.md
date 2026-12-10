@@ -1,23 +1,24 @@
 # Boat integrations
 
-Each boat owns its controller, API implementation, protocol handling, input policy,
-SDK, experiments, telemetry fields, recording adapters, and visualization defaults.
-There is no shared vehicle-control interface to maintain across boats.
+- [`bluerobotics/`](bluerobotics/README.md): shared Raspberry Pi / Navigator /
+  ArduRover implementation for Heron and BlueBoat. Owns the controller, API, SDK,
+  native UI, telemetry, recording, experiments, services and perception tools.
+- [`heron/`](heron/README.md): Heron settings and documentation only.
+- [`blueboat/`](blueboat/README.md): BlueBoat settings and documentation only.
+- [`surveyor/`](surveyor/README.md): independent SeaRobotics controller, protocol,
+  API/SDK, experiments and sensor integration.
 
-- [`heron/`](heron/README.md): implemented Heron integration.
-- [`surveyor/`](surveyor/README.md): Surveyor connections, controller/runtime,
-  event/media logging, standalone API/SDK, route missions, and sensor collection implemented;
-  common native map/camera/control/recording workspace, boat-specific plot fields,
-  joystick input and replay implemented. GPS waypoint motion experiments and a timed
-  in-place spin case are available through the Surveyor SDK runner.
+One app instance owns one boat and one backend. Select `--boat heron`,
+`--boat blueboat` or `--boat surveyor`; there is no boat switching inside a window.
+Heron and BlueBoat use identical code with independent settings. Surveyor keeps
+its own protocol implementation and uses the common native workspace and utilities.
 
-One app instance owns one boat and one backend. Backend HTTP ports and viewer
-receiver ports are allocated independently. Launch Heron and Surveyor separately
-for two independent windows, with no boat switching inside a window. Both use the
-same saved Ethernet adapter with different IP settings; simultaneous hardware
-connections require suitable separate network configuration/adapters.
+Map rendering, basemap assets, projection, tile handling and HTTP transport remain
+outside the integrations. Blue Robotics generated state lives in `state/<boat>/`,
+with recordings in `logs/<boat>/`. Heron and BlueBoat folders contain settings and
+docs, never implementation or runtime output.
 
-Shared map rendering, basemap assets, geographic projection and tile handling live
-outside these folders. Each boat owns its missions, locations, safety configuration,
-field names, layout defaults and eventually its separately saved layout customizations.
-There is no cross-instance map overlay yet.
+Default Heron and BlueBoat network addresses and UDP port overlap. Use one live
+boat at a time, or configure distinct networks and endpoints. Backend HTTP ports
+and viewer receiver ports are allocated independently. No cross-instance map
+overlay is implemented.
