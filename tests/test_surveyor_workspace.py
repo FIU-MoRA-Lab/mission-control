@@ -20,6 +20,61 @@ from boats.surveyor.backend.navigation import navigation_state
 from test_surveyor_controller import ScriptedTransport, STATUS, frame
 
 
+class SurveyorRecordingLifecycleTests(unittest.TestCase):
+    def workspace(self, path):
+        recorder = SurveyorRecorder(path)
+        controller = SurveyorController(transport=ScriptedTransport(), recorder=recorder)
+        tiles = Mock()
+        tiles.metadata.return_value = dict(crs="EPSG:4326", bounds=[-81,25,-80,26], center=[25.758,-80.374])
+        backend = SurveyorWorkspace(controller, SensorService(enabled=(), recorder=recorder),
+                                    tiles, None, inputs=False)
+        self.addCleanup(backend.close)
+        return backend
+
+    def test_open_close_pause_and_save_without_record_create_no_files(self):
+        for operation in (None, "pause", "save"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)/"session"
+                backend = self.workspace(directory/"events.jsonl")
+                backend.start()
+                try:
+                    backend.controller.accept_sentence(STATUS)
+                    backend.visualization.snapshot(backend.state(), [])
+                    self.assertEqual(backend.state()["recording_status"], "paused")
+                    self.assertFalse(directory.exists())
+                    if operation:
+                        backend.command("recording_control", {"operation": operation})
+                finally:
+                    backend.close()
+                self.assertFalse(directory.exists())
+
+    def test_record_pause_resume_and_save_preserve_only_admitted_events(self):
+        import rerun as rr
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"session"/"events.jsonl"
+            backend = self.workspace(path)
+            recorder = backend.controller.recorder
+            recorder.open(defer_files=True)
+            recorder.record("marker", phase="before")
+            backend.command("recording_control", {"operation": "record"})
+            recorder.record("marker", phase="recording")
+            backend.command("recording_control", {"operation": "pause"})
+            recorder.record("marker", phase="paused")
+            backend.visualization.stream.log("paused_only", rr.Scalars(123))
+            backend.command("recording_control", {"operation": "record"})
+            recorder.record("marker", phase="resumed")
+            backend.command("recording_control", {"operation": "save"})
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual([event["data"]["phase"] for event in events], ["recording", "resumed"])
+            with path.with_suffix(".mcap").open("rb") as source:
+                self.assertEqual([json.loads(message.data) for _, _, message in make_reader(source).iter_messages()], events)
+            reader = RrdReader(path.with_suffix(".rrd"))
+            chunks = list(reader.stream(store=reader.recordings()[0]))
+            self.assertNotIn("/paused_only", {chunk.entity_path for chunk in chunks})
+            self.assertEqual(sum(chunk.num_rows for chunk in chunks if chunk.entity_path == "/events/messages"), 2)
+            self.assertIn("/surveyor/PSEAD/thrust_pct/schema", {chunk.entity_path for chunk in chunks})
+
+
 class SurveyorWorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
@@ -426,6 +481,12 @@ class SurveyorWorkspaceTests(unittest.TestCase):
 
 class SurveyorNativeBridgeTests(unittest.TestCase):
     def test_managed_workspace_streams_to_rerun_controls_and_finalizes_all_formats(self):
+        self.check_managed_workspace(record=True)
+
+    def test_managed_workspace_without_record_creates_no_recording_files(self):
+        self.check_managed_workspace(record=False)
+
+    def check_managed_workspace(self, *, record):
         import os
         import selectors
         import socket
@@ -499,6 +560,8 @@ class SurveyorNativeBridgeTests(unittest.TestCase):
                         response=session.post(root+"/command",headers=headers,json=dict(action=action,**data),timeout=5)
                         self.assertEqual(response.status_code,200,response.text)
                         return response.json()
+                    if record:
+                        command("recording_control", operation="record")
                     fields=state["chart_presets"][1]["visible_fields"]
                     command("configure_plots",source="live",visible_fields=fields,preset="controls")
                     command("ui_thruster",thrust=10,thrust_diff=0)
@@ -509,7 +572,9 @@ class SurveyorNativeBridgeTests(unittest.TestCase):
                     process.stdin.close(); process.wait(timeout=15)
                     self.assertEqual(process.returncode,0,process.stderr.read())
                     self.assertFalse(endpoint.exists())
-                    for suffix in (".jsonl",".mcap",".rrd"): self.assertTrue(log.with_suffix(suffix).exists())
+                    for suffix in (".jsonl",".mcap",".rrd"):
+                        self.assertEqual(log.with_suffix(suffix).exists(), record)
+                        self.assertFalse(log.with_suffix(suffix + ".part").exists())
                 finally:
                     if process.poll() is None: process.kill(); process.wait(timeout=5)
                     for stream in (process.stdin,process.stdout,process.stderr): stream.close()

@@ -1,8 +1,84 @@
 //! A persistent local shell, scoped to this window's SDK endpoint.
-use egui_term::{BackendSettings, PtyEvent, TerminalBackend, TerminalView};
+use egui_term::{
+    BackendSettings, FontSettings, PtyEvent, TerminalBackend, TerminalFont, TerminalView,
+};
 use rerun::external::egui;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, sync::mpsc};
+
+const TERMINAL_FONT: &str = "mission-control-terminal";
+
+pub(crate) fn install_font(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    let path = PathBuf::from("/System/Library/Fonts/Menlo.ttc");
+    #[cfg(windows)]
+    let path = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("Fonts/consola.ttf");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let path = PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+    if let Ok(bytes) = std::fs::read(path) {
+        ctx.add_font(egui::epaint::text::FontInsert {
+            name: TERMINAL_FONT.into(),
+            data: egui::FontData::from_owned(bytes),
+            families: vec![egui::epaint::text::InsertFontFamily {
+                family: egui::FontFamily::Name(TERMINAL_FONT.into()),
+                priority: egui::epaint::text::FontPriority::Highest,
+            }],
+        });
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(TERMINAL_FONT), true));
+    }
+}
+
+struct TerminalAppearance {
+    font_size: f32,
+}
+
+impl Default for TerminalAppearance {
+    fn default() -> Self {
+        Self { font_size: 14.0 }
+    }
+}
+
+fn keyboard_target() -> egui::Id {
+    egui::Id::unique("mission-control-terminal-keyboard-target")
+}
+
+fn reserved_keyboard() -> egui::Id {
+    egui::Id::unique("mission-control-terminal-reserved-keyboard")
+}
+
+/// Install before constructing Rerun: its begin-pass callback consumes timeline keys.
+pub(crate) fn install_keyboard_priority(ctx: &egui::Context) {
+    ctx.on_begin_pass(
+        "mission-control-terminal-keyboard",
+        std::sync::Arc::new(|ui| {
+            let ctx = ui.ctx();
+            let target = ctx.data(|data| data.get_temp::<egui::Id>(keyboard_target()));
+            if target.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
+                let events = ctx.input_mut(|input| {
+                    let events = input
+                        .events
+                        .iter()
+                        .filter(|e| keyboard_event(e))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    input.events.retain(|e| !keyboard_event(e));
+                    events
+                });
+                ctx.data_mut(|data| data.insert_temp(reserved_keyboard(), events));
+            }
+        }),
+    );
+}
+
+/// Restore before application shortcuts so Escape still reaches the kill switch.
+pub(crate) fn restore_keyboard(ctx: &egui::Context) {
+    if let Some(events) =
+        ctx.data_mut(|data| data.remove_temp::<Vec<egui::Event>>(reserved_keyboard()))
+    {
+        ctx.input_mut(|input| input.events.extend(events));
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct TerminalPane {
@@ -16,9 +92,52 @@ pub(crate) struct TerminalPane {
     focus_next: bool,
     exited: bool,
     error: Option<String>,
+    appearance: TerminalAppearance,
 }
 
 impl TerminalPane {
+    pub(crate) fn toggle(&mut self, ctx: &egui::Context) {
+        self.open = !self.open;
+        self.focus_next = self.open;
+        if !self.open {
+            if let Some(id) = self.widget {
+                ctx.memory_mut(|memory| memory.surrender_focus(id));
+            }
+        }
+    }
+
+    fn font_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.focused(ctx) {
+            return;
+        }
+        ctx.input_mut(|input| {
+            let mut resized = false;
+            input.events.retain(|event| {
+                if let egui::Event::Key { key, physical_key, pressed, modifiers, .. } = event {
+                    if (modifiers.ctrl || modifiers.command) && !modifiers.alt {
+                        let direction = |key| match key {
+                            egui::Key::Plus | egui::Key::Equals => Some(1.0),
+                            egui::Key::Minus => Some(-1.0),
+                            _ => None,
+                        };
+                        let Some(delta) = direction(*key).or_else(|| physical_key.and_then(direction)) else {
+                            return true;
+                        };
+                        if *pressed {
+                            self.appearance.font_size = (self.appearance.font_size + delta).clamp(8.0, 40.0);
+                            resized = true;
+                        }
+                        return false;
+                    }
+                }
+                true
+            });
+            if resized {
+                input.events.retain(|event| !matches!(event, egui::Event::Text(text) if matches!(text.as_str(), "+" | "=" | "-")));
+            }
+        });
+    }
+
     pub(crate) fn configure(&mut self, ready: &Value) {
         self.ready = Some(ready.clone());
     }
@@ -102,6 +221,8 @@ impl TerminalPane {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, boat: &str, enabled: bool) {
         if !self.open {
+            ui.ctx()
+                .data_mut(|data| data.remove::<egui::Id>(keyboard_target()));
             return;
         }
         if self.backend.is_none() && self.error.is_none() && enabled {
@@ -109,6 +230,7 @@ impl TerminalPane {
                 self.error = Some(error);
             }
         }
+        self.font_shortcuts(ui.ctx());
         egui::Panel::bottom("mission-control-terminal")
             .resizable(true)
             .default_size(260.0)
@@ -118,7 +240,11 @@ impl TerminalPane {
                 ui.horizontal(|ui| {
                     ui.strong("Terminal");
                     ui.label(boat);
-                    ui.weak("Ctrl+C interrupts · Esc activates kill switch");
+                    ui.weak(if cfg!(target_os = "macos") {
+                        "Ctrl+C interrupts · Ctrl/Cmd +/− font size · Esc activates kill switch"
+                    } else {
+                        "Ctrl+C interrupts · Ctrl +/− font size · Esc activates kill switch"
+                    });
                     if self.exited {
                         ui.label("Shell exited");
                     }
@@ -140,7 +266,19 @@ impl TerminalPane {
                 if let Some(error) = &self.error {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
                 } else if let Some(backend) = &mut self.backend {
+                    let family = if ui
+                        .ctx()
+                        .data(|data| data.get_temp::<bool>(egui::Id::unique(TERMINAL_FONT)))
+                        .unwrap_or(false)
+                    {
+                        egui::FontFamily::Name(TERMINAL_FONT.into())
+                    } else {
+                        egui::FontFamily::Monospace
+                    };
                     let terminal = TerminalView::new(ui, backend)
+                        .set_font(TerminalFont::new(FontSettings {
+                            font_type: egui::FontId::new(self.appearance.font_size, family),
+                        }))
                         .set_focus(std::mem::take(&mut self.focus_next))
                         .set_size(ui.available_size());
                     self.widget = Some(ui.add(terminal).id);
@@ -148,6 +286,13 @@ impl TerminalPane {
                     ui.label("Waiting for the backend…");
                 }
             });
+        ui.ctx().data_mut(|data| {
+            if let Some(id) = self.widget.filter(|_| self.open) {
+                data.insert_temp(keyboard_target(), id);
+            } else {
+                data.remove::<egui::Id>(keyboard_target());
+            }
+        });
     }
 }
 
@@ -239,7 +384,10 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ui| pane.show(ui, boat, true),
+            |ui| {
+                restore_keyboard(ui.ctx());
+                pane.show(ui, boat, true);
+            },
         );
         output.textures_delta.clear();
     }
@@ -252,6 +400,221 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    #[test]
+    fn font_shortcuts_resize_only_focused_terminal_without_zooming_app() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        install_keyboard_priority(&ctx);
+        let mut pane = TerminalPane {
+            open: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let response = ui.button("terminal");
+            response.request_focus();
+            pane.widget = Some(response.id);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(keyboard_target(), response.id));
+        });
+        output.textures_delta.clear();
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        for (key_code, expected) in [
+            (egui::Key::Plus, 15.0),
+            (egui::Key::Minus, 14.0),
+            (egui::Key::Equals, 15.0),
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::ModifiersChanged(ctrl), key(key_code, ctrl)],
+                    ..Default::default()
+                },
+                |ui| {
+                    restore_keyboard(ui.ctx());
+                    pane.font_shortcuts(ui.ctx());
+                    assert_eq!(pane.appearance.font_size, expected);
+                    assert!(!ui.input(|input| input.key_pressed(key_code)));
+                    let _ = ui.button("terminal");
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(ctx.zoom_factor(), 1.0);
+        }
+        ctx.memory_mut(|memory| memory.surrender_focus(pane.widget.unwrap()));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![key(egui::Key::Plus, ctrl)],
+                ..Default::default()
+            },
+            |ui| {
+                pane.font_shortcuts(ui.ctx());
+                assert_eq!(pane.appearance.font_size, 15.0);
+                assert!(ui.input(|input| input.key_pressed(egui::Key::Plus)));
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn mac_terminal_font_shortcuts_change_rendered_cell_size() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        install_keyboard_priority(&ctx);
+        install_font(&ctx);
+        ctx.on_begin_pass(
+            "test-rerun-shortcuts",
+            std::sync::Arc::new(|ui| {
+                assert!(re_viewer_context::consume_timeline_shortcut(ui.ctx()).is_none());
+            }),
+        );
+        let mut pane = TerminalPane {
+            open: true,
+            ..Default::default()
+        };
+        pane.configure(&json!({"port":12345,"token":"test-token"}));
+        frame(&mut pane, &ctx, "heron", vec![]);
+        frame(&mut pane, &ctx, "heron", vec![]);
+        let initial_height = pane
+            .backend
+            .as_ref()
+            .unwrap()
+            .last_content()
+            .terminal_size
+            .cell_height;
+        let control = egui::Modifiers::CTRL;
+        let command = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Default::default()
+        };
+        for modifiers in [control, command] {
+            for key_code in [egui::Key::Equals, egui::Key::Plus] {
+                frame(&mut pane, &ctx, "heron", vec![key(key_code, modifiers)]);
+            }
+        }
+        assert_eq!(pane.appearance.font_size, 18.0);
+        let larger_height = pane
+            .backend
+            .as_ref()
+            .unwrap()
+            .last_content()
+            .terminal_size
+            .cell_height;
+        assert!(larger_height > initial_height);
+        // Shifted/layout-dependent logical keys still identify the physical minus key.
+        for modifiers in [control, command] {
+            frame(
+                &mut pane,
+                &ctx,
+                "heron",
+                vec![egui::Event::Key {
+                    key: egui::Key::Slash,
+                    physical_key: Some(egui::Key::Minus),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+            );
+        }
+        assert_eq!(pane.appearance.font_size, 16.0);
+        assert!(
+            pane.backend
+                .as_ref()
+                .unwrap()
+                .last_content()
+                .terminal_size
+                .cell_height
+                < larger_height
+        );
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        pane.shutdown();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menlo_loads_as_a_separate_terminal_font_family() {
+        let ctx = egui::Context::default();
+        install_font(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let font = egui::FontId::new(14.0, egui::FontFamily::Name(TERMINAL_FONT.into()));
+            ui.fonts_mut(|fonts| {
+                assert!(fonts.definitions().font_data.contains_key(TERMINAL_FONT));
+                let width = fonts.glyph_width(&font, 'm');
+                assert!(width > 0.0);
+                assert_eq!(width, fonts.glyph_width(&font, 'i'));
+            });
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn focused_terminal_reserves_keys_before_rerun_timeline_callback() {
+        use std::sync::{Arc, Mutex};
+        let ctx = egui::Context::default();
+        install_keyboard_priority(&ctx);
+        let timeline = Arc::new(Mutex::new(false));
+        let observed = timeline.clone();
+        // Use Rerun's actual shortcut consumer, in its actual begin-pass position.
+        ctx.on_begin_pass(
+            "test-rerun-timeline",
+            Arc::new(move |ui| {
+                *observed.lock().unwrap() =
+                    re_viewer_context::consume_timeline_shortcut(ui.ctx()).is_some();
+            }),
+        );
+        let mut target = None;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let response = ui.button("terminal focus target");
+            response.request_focus();
+            target = Some(response.id);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(keyboard_target(), response.id));
+        });
+        output.textures_delta.clear();
+        for key_code in [
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::Space,
+            egui::Key::Home,
+            egui::Key::End,
+        ] {
+            // Restore focus explicitly because egui normally navigates buttons with arrows.
+            ctx.memory_mut(|memory| memory.request_focus(target.unwrap()));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![key(key_code, egui::Modifiers::NONE)],
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(!*timeline.lock().unwrap(), "timeline stole {key_code:?}");
+                    restore_keyboard(ui.ctx());
+                    assert!(ui.input(|input| input.key_pressed(key_code)));
+                    let _ = ui.button("terminal focus target");
+                },
+            );
+            output.textures_delta.clear();
+        }
+        ctx.memory_mut(|memory| memory.surrender_focus(target.unwrap()));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![key(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(
+                    *timeline.lock().unwrap(),
+                    "timeline shortcut stopped working outside terminal"
+                );
+                restore_keyboard(ui.ctx());
+                assert!(!ui.input(|input| input.key_pressed(egui::Key::ArrowRight)));
+            },
+        );
+        output.textures_delta.clear();
     }
 
     fn type_command(pane: &mut TerminalPane, ctx: &egui::Context, boat: &str, command: String) {

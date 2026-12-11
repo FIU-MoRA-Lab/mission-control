@@ -49,6 +49,29 @@ def lane_values(path, entity):
 
 
 class ChartPresetTests(unittest.TestCase):
+    def test_default_charts_use_operator_labels_and_keep_original_paths(self):
+        schema = field_catalog({"/mavlink/RC_CHANNELS": {"chan3_raw"},
+                                "/mavlink/SERVO_OUTPUT_RAW": {"servo1_raw"}}, telemetry=[])
+        selected = [field["id"] for field in schema]
+        layout = blueprint(catalog=schema, visible_fields=selected)
+        views = [view for row in layout.root_container.contents[1:-1] for view in row.contents]
+        self.assertEqual({str(view.name) for view in views},
+                         {"Throttle input · µs", "Motor output 1 command · µs"})
+        self.assertEqual({path for view in views for path in view.contents}, set(selected))
+        self.assertTrue(all(field["ui_label"] and field["source"] for field in schema))
+
+    def test_control_presets_separate_inputs_from_motor_commands(self):
+        from boats.bluerobotics.visualization.presets import SERVO, THROTTLE, STEERING
+        for preset in ("controls", "throttle", "steering"):
+            charts = PRESETS[preset][1]
+            self.assertEqual(charts[-1], ("Motor output commands · µs", SERVO))
+            for _, paths in charts[:-1]:
+                self.assertFalse(set(paths) & set(SERVO))
+            expected_inputs = (THROTTLE + STEERING if preset == "controls" else
+                               THROTTLE if preset == "throttle" else STEERING)
+            self.assertEqual({path for _, paths in charts for path in paths},
+                             set(expected_inputs + SERVO))
+
     def test_thruster_feedback_groups_received_feedback_by_units(self):
         schema = field_catalog({
             "/mavlink/ESC_STATUS": {"rpm[0]", "current[0]", "voltage[0]"},
@@ -76,7 +99,7 @@ class ChartPresetTests(unittest.TestCase):
         layout = blueprint(catalog=schema, visible_fields=selected, preset="thruster_feedback")
         views = layout.root_container.contents[1].contents
         self.assertEqual(len(views), 1)
-        self.assertEqual(str(views[0].name), "Thruster commands · PWM µs")
+        self.assertEqual(str(views[0].name), "Motor output commands · µs")
 
     def test_state_changes_preset_uses_native_categorical_view(self):
         layout = blueprint(catalog=[], visible_fields=[], preset="state_changes")
@@ -180,11 +203,12 @@ class ChartPresetTests(unittest.TestCase):
         grouped = blueprint(catalog=schema, visible_fields=preset_fields(schema, "controls"), preset="controls")
         self.assertEqual(normal.root_container.contents[0].id, grouped.root_container.contents[0].id)
         row = grouped.root_container.contents[1]
-        self.assertEqual(len(row.contents), 2)
+        self.assertEqual(len(row.contents), 3)
         throttle = row.contents[0]
         self.assertIn("/diagnostics/controls/requested_throttle", throttle.contents)
         self.assertIn("/commands/RC_CHANNELS_OVERRIDE/chan3_raw", throttle.contents)
-        self.assertIn("/mavlink/SERVO_OUTPUT_RAW/servo1_raw", throttle.contents)
+        self.assertNotIn("/mavlink/SERVO_OUTPUT_RAW/servo1_raw", throttle.contents)
+        self.assertIn("/mavlink/SERVO_OUTPUT_RAW/servo1_raw", row.contents[2].contents)
         self.assertNotIn("/telemetry/manual/throttle", throttle.contents)
         with self.assertRaises(ValueError): blueprint(preset="invalid")
 
@@ -310,4 +334,5 @@ class ChartPresetTests(unittest.TestCase):
         grouped = blueprint(catalog=schema, visible_fields=selected, preset="throttle")
         chart = grouped.root_container.contents[1].contents[0]
         self.assertIn("/sensors/RC_CHANNELS/chan3_raw", chart.contents)
-        self.assertIn("/sensors/SERVO_OUTPUT_RAW/servo1_raw", chart.contents)
+        self.assertNotIn("/sensors/SERVO_OUTPUT_RAW/servo1_raw", chart.contents)
+        self.assertIn("/sensors/SERVO_OUTPUT_RAW/servo1_raw", grouped.root_container.contents[1].contents[1].contents)

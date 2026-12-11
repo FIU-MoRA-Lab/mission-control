@@ -1,5 +1,6 @@
 """Field catalog combining normalized vehicle telemetry and the installed MAVLink dialect."""
 import rerun as rr
+from boats.bluerobotics.visualization.labels import field_name, field_unit
 from boats.bluerobotics.visualization.paths import field_path, geographic_path
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
@@ -196,4 +197,7 @@ def field_catalog(topics, *, telemetry=None, units=None, geographic=(), types=No
             if (topic, field) in geographic:
                 descriptor["map_path"] = geographic_path(topic, field)
             result.append(descriptor)
+    for item in result:
+        item["ui_label"] = field_name(item)
+        item["ui_unit"] = field_unit(item)
     return result

@@ -5,7 +5,7 @@ mod tiles;
 
 use re_viewer_context::*;
 use rerun::external::egui;
-use walkers::{HttpTiles, Map, MapMemory, Projector};
+use walkers::{HttpTiles, Map, MapMemory, Projector, Tiles};
 
 pub(crate) fn enabled() -> bool {
     std::env::var("MISSION_CONTROL_CUSTOM_MAP").as_deref() == Ok("1")
@@ -17,7 +17,8 @@ pub(crate) fn configure_fiu(port: u16, token: String, lat: f64, lon: f64) {
 }
 
 pub(crate) type PlanningUi = Box<
-    dyn FnMut(&mut egui::Ui, Option<(&Projector, &egui::Response)>, bool, &mut bool) -> bool + Send,
+    dyn FnMut(&mut egui::Ui, Option<(&Projector<'_>, &egui::Response)>, bool, &mut bool) -> bool
+        + Send,
 >;
 
 pub(crate) fn install_planning_ui(callback: PlanningUi) {
@@ -82,17 +83,10 @@ impl ViewClass for FiuMap {
     fn new_state(&self) -> Box<dyn ViewState> {
         Box::<State>::default()
     }
-    fn layout_priority(&self) -> ViewClassLayoutPriority {
-        ViewClassLayoutPriority::High
-    }
     fn supports_visible_time_range(&self) -> bool {
         true
     }
-    fn spawn_heuristics(
-        &self,
-        _: &ViewerContext<'_>,
-        _: &dyn Fn(&rerun::external::re_log_types::EntityPath) -> bool,
-    ) -> ViewSpawnHeuristics {
+    fn spawn_heuristics(&self, _: &ViewerContext<'_>, _: ViewSpawnContext) -> ViewSpawnHeuristics {
         ViewSpawnHeuristics::empty()
     }
     fn ui(
@@ -131,7 +125,12 @@ impl ViewClass for FiuMap {
             state.memory.follow_my_position();
             let _ = state.memory.set_zoom(19.0);
         }
-        let projector = Projector::new(response.rect, &state.memory, center);
+        let projector = Projector::new(
+            response.rect,
+            &walkers::MercatorProjection,
+            &state.memory,
+            center,
+        );
         let painter = ui.painter_at(response.rect);
         let lines =
             output.visualizer_data_or_default::<data::Geometry>(data::Lines::identifier())?;

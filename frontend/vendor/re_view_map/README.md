@@ -1,6 +1,6 @@
-# FIU adaptation of Rerun re_view_map 0.38.1
+# FIU adaptation of Rerun re_view_map 0.45.0
 
-Source: https://github.com/rerun-io/rerun/tree/0.38.1/crates/viewer/re_view_map
+Source: https://github.com/rerun-io/rerun/tree/0.45.0/crates/viewer/re_view_map
 Licensed under upstream MIT OR Apache-2.0; the MIT notice is included here.
 
 This local Cargo patch retains Rerun's GeoPoints/GeoLineStrings visualizers,

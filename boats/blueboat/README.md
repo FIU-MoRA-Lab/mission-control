@@ -10,6 +10,14 @@ uv run mission-control --boat blueboat
 uv run mission-control --boat blueboat run boats/bluerobotics/experiments/motion/ --mode simulation
 ```
 
+For a live connection, power on the boat and BaseStation, connect the BaseStation
+to the computer with a USB-C data cable, then run
+`uv run mission-control --boat blueboat`. The `--boat blueboat` flag automatically
+configures the wired adapter to `192.168.2.1/24` before starting the app; no manual
+System Settings changes are required. On macOS, approve the administrator prompt
+if the address needs changing. Setup failure stops startup. `--demo` skips network
+setup entirely.
+
 | File | Responsibility |
 | --- | --- |
 | [`settings/vehicle.toml`](settings/vehicle.toml) | BaseStation network, saved adapter, MAVLink and optional camera defaults |
@@ -22,6 +30,7 @@ service names are discovered. Network defaults follow
 computer `192.168.2.1/24`, BaseStation `192.168.2.3`, Pi/BlueOS `192.168.2.2`,
 and boat radio `192.168.2.4`. Configure BlueOS to send MAVLink UDP to
 `192.168.2.1:14550`. BaseStation connectivity alone does not confirm telemetry.
+Wait for **ONLINE** in Mission Control to confirm receipt of a vehicle heartbeat.
 The optional camera URL assumes a Pi service configured separately; it is not a
 verified BlueOS video endpoint.
 

@@ -455,6 +455,9 @@ class SurveyorWorkspace(SurveyorBackend):
                 output=Path(self.controller.recorder.output_path).parent/"replay"/uuid.uuid4().hex/"events.jsonl"
                 replay_recorder=SurveyorRecorder(output)
                 adapter=SurveyorVisualization(replay_recorder,self.tiles,self.visualization.url)
+                # Replay conversion explicitly produces a durable derived RRD.
+                adapter.stream.recording_enabled=lambda: True
+                adapter.start_recording()
                 adapter.geometry(self.geometry.lake_geojson())
                 adapter.recorder.output_path=path # Resolve sampled JPEGs beside the source log.
                 count=0

@@ -35,22 +35,36 @@ class SurveyorRecorder:
         self._closed = False
         self._recording = False
         self._subscribers = []
+        self._start_subscribers = []
 
     def subscribe(self, callback):
         """Observe admitted events on the recorder worker, never the control path."""
         with self._lock:
             self._subscribers.append(callback)
 
-    def open(self):
+    def subscribe_start(self, callback):
+        """Prepare durable adapters when manual recording starts or resumes."""
+        with self._lock:
+            self._start_subscribers.append(callback)
+            if self._recording:
+                callback()
+
+    def _open_file(self):
+        if self._file is not None:
+            return
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.output_path.exists():
+            raise FileExistsError(self.output_path)
+        self._file = self.active_path.open("x", encoding="utf-8")
+
+    def open(self, *, defer_files=False):
         with self._lock:
             if self._closed:
                 raise RuntimeError("Surveyor recorder is closed")
             if self._thread is not None:
                 return
-            self.output_path.parent.mkdir(parents=True, exist_ok=True)
-            if self.output_path.exists():
-                raise FileExistsError(self.output_path)
-            self._file = self.active_path.open("x", encoding="utf-8")
+            if not defer_files:
+                self._open_file()
             self._thread = threading.Thread(target=self._run, name="surveyor-recorder", daemon=True)
             self._thread.start()
 
@@ -137,7 +151,18 @@ class SurveyorRecorder:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Recording has already been saved")
-            self._recording = bool(enabled)
+            if enabled and not self._recording:
+                self._open_file()
+                self.open(defer_files=True)
+                self._recording = True
+                try:
+                    for callback in self._start_subscribers:
+                        callback()
+                except Exception:
+                    self._recording = False
+                    raise
+            else:
+                self._recording = bool(enabled)
         if not enabled:
             self.flush()
 
@@ -157,7 +182,8 @@ class SurveyorRecorder:
                 try:
                     line = self._queue.get(timeout=0.1)
                 except queue.Empty:
-                    self._file.flush()
+                    if self._file is not None:
+                        self._file.flush()
                     continue
                 try:
                     self._file.write(line)
@@ -167,7 +193,8 @@ class SurveyorRecorder:
                             callback(event)
                 finally:
                     self._queue.task_done()
-            self._file.flush()
+            if self._file is not None:
+                self._file.flush()
         except Exception as exc:
             self.error = f"Surveyor event recording failed: {exc}"
 

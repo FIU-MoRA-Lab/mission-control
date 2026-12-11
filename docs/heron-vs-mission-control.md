@@ -48,7 +48,7 @@ Heron's largest Python vehicle module is 835 lines; Mission Control's equivalent
 
 ## Remaining vendored code
 
-Mission Control still contains `frontend/vendor/re_view_map`, a pinned adaptation of Rerun 0.38.1. Its eight Rust files total **1,371 physical lines**, excluded from the application counts above.
+At the time of the source-count comparison, `frontend/vendor/re_view_map` was a pinned adaptation of Rerun 0.38.1. Its eight Rust files totaled **1,371 physical lines**, excluded from the application counts above. The adaptation is now aligned with Rerun 0.45.0.
 
 `frontend/Cargo.toml` still uses a local Cargo patch for this crate. The fork provides authenticated local FIU tiles and route-editing hooks while retaining Rerun's geographic visualizers and map behavior.
 
@@ -56,7 +56,7 @@ The replacement in `frontend/custom_map/` is opt-in through `MISSION_CONTROL_CUS
 
 The prototype's documented gaps include entity picking and selection highlights, annotation-derived colors, persisted blueprint zoom, automatic fit-to-data, and map zoom settings in the selection panel. Large sensor histories still need performance evaluation. See [the prototype evaluation notes](custom-map-prototype.md).
 
-Removing vendored source reduces repository maintenance, but Rerun's dependency graph and version coupling remain. Mission Control pins the Python SDK and Rust viewer to 0.38.1 and uses version-specific extension interfaces.
+Removing vendored source reduces repository maintenance, but Rerun's dependency graph and version coupling remain. Mission Control pins the Python SDK and Rust viewer to 0.45.0 and uses version-specific extension interfaces.
 
 ## Controller and recording divergence
 

@@ -193,6 +193,7 @@ impl eframe::App for MissionControl {
         self.viewer.save(storage);
     }
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::terminal::restore_keyboard(ctx);
         self.ui_lease.refresh();
         self.poll_file_dialog(ctx);
         if stop_shortcut(ctx) {

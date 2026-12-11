@@ -7,6 +7,11 @@ use rerun::external::eframe::App as _;
 use rerun::external::{eframe, egui};
 use serde_json::json;
 
+const RECORD_ICON: re_ui::Icon = re_ui::Icon::new(
+    "bytes://mission-control/record.svg",
+    br##"<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="#ef5350"/></svg>"##,
+);
+
 impl MissionControl {
     pub(crate) fn render_layout(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let top_bar_style = ui.top_bar_style(frame, false);
@@ -17,9 +22,6 @@ impl MissionControl {
                 ui.add_space(top_bar_style.indent);
                 ui.heading("MISSION CONTROL");
                 ui.label(self.boat.to_uppercase());
-                if ui.selectable_label(self.terminal.open, "Terminal").clicked() {
-                    self.terminal.open = !self.terminal.open;
-                }
                 if ui
                     .add_enabled(
                         self.ready,
@@ -38,41 +40,51 @@ impl MissionControl {
                     self.confirm = Some("reset_stop".into());
                 }
             });
+            let row_spacing = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 2.0;
             ui.horizontal(|ui| {
                 let status = self.state["recording_status"].as_str().unwrap_or("paused").to_owned();
-                if status != "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new("Record")).clicked() {
+                if status != "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new((RECORD_ICON, "Record"))).clicked() {
                     self.command("recording_control", json!({"operation":"record"}));
                 }
-                if status == "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new("Pause")).clicked() {
+                if status == "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new((re_ui::icons::PAUSE, "Pause"))).clicked() {
                     self.command("recording_control", json!({"operation":"pause"}));
                 }
-                if status != "saved" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new("Pause & Save")).clicked() {
+                if status != "saved" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new((re_ui::icons::DOWNLOAD, "Pause & Save"))).clicked() {
                     self.command("recording_control", json!({"operation":"save"}));
                 }
                 ui.label(match status.as_str() { "recording" => "Recording", "saved" => "Saved", _ => "Paused" });
             });
-            ui.separator();
+            ui.add(egui::Separator::default().spacing(2.0));
             self.telemetry_strip(ui);
+            ui.spacing_mut().item_spacing.y = row_spacing;
             self.execution_banner(ui);
         });
         egui::Panel::bottom("mission-control-status").show(ui, |ui| {
-            if self.quitting && self.notice == "Saving recording…" {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(&self.notice);
-                });
-            } else if !self.error.is_empty() {
-                ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
-            } else if let Some(error) = &self.state_error {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
-            } else {
-                let status = self.state["status"].as_str().unwrap_or("Ready");
-                if self.flag("status_error") {
-                    ui.colored_label(egui::Color32::LIGHT_RED, status);
+            ui.horizontal(|ui| {
+                if self.quitting && self.notice == "Saving recording…" {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(&self.notice);
+                    });
+                } else if !self.error.is_empty() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
+                } else if let Some(error) = &self.state_error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, error);
                 } else {
-                    ui.label(status);
+                    let status = self.state["status"].as_str().unwrap_or("Ready");
+                    if self.flag("status_error") {
+                        ui.colored_label(egui::Color32::LIGHT_RED, status);
+                    } else {
+                        ui.label(status);
+                    }
                 }
-            }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.selectable_label(self.terminal.open, "Terminal").clicked() {
+                        self.terminal.toggle(ui.ctx());
+                    }
+                });
+            });
         });
         self.terminal.show(ui, self.boat, self.ready && !self.quitting);
         egui::Panel::right("mission-control-panel")

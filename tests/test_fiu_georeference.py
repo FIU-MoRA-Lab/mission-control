@@ -86,6 +86,22 @@ class FiuGeoreferenceTests(unittest.TestCase):
         self.assertTrue(any(c.args[0] == "geo/vehicle" for c in stream.log.call_args_list))
         self.assertFalse(any(c.args[0].startswith("geo/track/") for c in stream.log.call_args_list))
 
+    def test_route_and_lake_replacement_clear_each_previous_entity(self):
+        stream = Mock()
+        adapter = RerunTelemetry(stream, {'crs': 'EPSG:4326', 'bounds': [], 'center': []})
+        state = dict(simulating=False, manual=dict(throttle=0, yaw=0, source="NONE", active=False),
+                     mode="HOLD", armed=False, connected=False, lat=0, lon=0, status="",
+                     waypoints=[dict(lat=25.75, lon=-80.37), dict(lat=25.76, lon=-80.38)],
+                     lake={'features': [{'geometry': {'type': 'Point', 'coordinates': [-80.37, 25.75]},
+                                         'properties': {'role': 'fountain'}}]})
+        adapter.state(state, 0)
+        stream.reset_mock()
+        adapter.state(state | dict(waypoints=[], lake={'features': []}), 1)
+        clears = {call.args[0] for call in stream.log.call_args_list
+                  if isinstance(call.args[1], rr.Clear)}
+        self.assertEqual(clears, {'geo/route/waypoints', 'geo/route/path', 'geo/lake/fountain/0'})
+        self.assertEqual(adapter.geometry_paths, set())
+
     def test_live_overlays_keep_lat_lon_as_geopoints(self):
         stream=Mock()
         metadata={'crs':'EPSG:4326','bounds':[-80.38,25.75,-80.37,25.76],'center':[25.755,-80.375]}

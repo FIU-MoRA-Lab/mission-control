@@ -37,12 +37,14 @@ class JoystickInputTests(unittest.TestCase):
             def __init__(self, *args): pass
             def open_path(self, path): pass
             def set_nonblocking(self, enabled): pass
+            def get_report_descriptor(self):
+                return bytes.fromhex('05010905a101150026ff007508950409300931093309348102c0')
             def read(self, size, timeout_ms):
                 reader.running = False
                 return [255, 0, 0, 255]
             def close(self): pass
-        with patch('boats.bluerobotics.backend.input.joystick._HID_AVAILABLE', True), patch('boats.bluerobotics.backend.input.joystick.hid', SimpleNamespace(enumerate=lambda: [{'vendor_id':0x046d, 'product_id':1, 'path':b'test'}], device=Device), create=True), patch('time.sleep'):
-            reader.run()
+        with patch('boats.bluerobotics.backend.input.joystick._HID_AVAILABLE', True), patch('boats.bluerobotics.backend.input.joystick.hid', SimpleNamespace(enumerate=lambda: [{'usage_page':1, 'usage':5, 'vendor_id':0x046d, 'product_id':1, 'path':b'test'}], device=Device), create=True), patch('time.sleep'):
+            reader._run_hid()
         throttle, steering, source, positions, raw, timestamp_ns = queue_out.get_nowait()
         self.assertEqual((throttle, steering, source), (1000, -1000, 'GAMEPAD'))
         self.assertEqual(positions, {'left_x':1.0, 'left_y':1.0, 'right_x':-1.0, 'right_y':-1.0})
@@ -98,13 +100,15 @@ class JoystickInputTests(unittest.TestCase):
         class Device:
             def open_path(self, path): pass
             def set_nonblocking(self, enabled): pass
+            def get_report_descriptor(self):
+                return bytes.fromhex('05010905a101150026ff007508950409300931093309348102c0')
             def read(self, size, timeout_ms):
                 report = reports.pop(0)
                 if not reports: reader.running = False
                 return report
             def close(self): pass
-        with patch('boats.bluerobotics.backend.input.joystick._HID_AVAILABLE', True), patch('boats.bluerobotics.backend.input.joystick.hid', SimpleNamespace(enumerate=lambda: [{'vendor_id':0x046d,'product_id':1,'path':b'test'}], device=Device), create=True):
-            reader.run()
+        with patch('boats.bluerobotics.backend.input.joystick._HID_AVAILABLE', True), patch('boats.bluerobotics.backend.input.joystick.hid', SimpleNamespace(enumerate=lambda: [{'usage_page':1, 'usage':5, 'vendor_id':0x046d,'product_id':1,'path':b'test'}], device=Device), create=True):
+            reader._run_hid()
         self.assertEqual(shown[-1][3]['left_x'], 7/127)
         self.assertTrue(all(any(len(sample)>3 and sample[4][0]==128+i for sample in shown) for i in range(8)))
         self.assertEqual(reader.error, '')

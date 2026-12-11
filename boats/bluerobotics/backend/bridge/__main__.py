@@ -33,9 +33,9 @@ def main():
     sys.stdout = sys.stderr
     cache = Path(os.environ.get("MISSION_CONTROL_CACHE_DIR", user_cache_path("mission-control")))
     controller = VehicleController(args.connection)
-    # Keep request tracebacks with this session; the native UI only has the
-    # HTTP error string and cannot reconstruct why a request failed.
-    diagnostic_log = Path(controller.recorder.output_path).with_suffix(".backend.log")
+    # Diagnostics exist independently of operator-requested recordings.
+    diagnostic_log = data_directory() / "diagnostics" / Path(controller.recorder.output_path).with_suffix(".backend.log").name
+    diagnostic_log.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.WARNING)
     handler = logging.FileHandler(diagnostic_log)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))

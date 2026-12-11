@@ -11,16 +11,16 @@
 
 [package]
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.98"
 name = "re_view_map"
-version = "0.38.1"
+version = "0.45.0"
 authors = ["rerun.io <opensource@rerun.io>"]
 build = false
 include = [
     "../../Cargo.lock",
     "../../LICENSE-APACHE",
     "../../LICENSE-MIT",
-    "**/*.bin",
+    "**/*.proto",
     "**/*.rs",
     "Cargo.toml",
 ]
@@ -49,15 +49,17 @@ version = "1.25"
 features = ["extern_crate_alloc"]
 
 [dependencies.egui]
-version = "0.36.2"
+version = "0.38.0"
 features = [
     "callstack",
     "color-hex",
+    "experimental",
     "rayon",
 ]
+default-features = false
 
 [dependencies.glam]
-version = "0.30.10"
+version = "0.33.11"
 features = [
     "debug-glam-assert",
     "serde",
@@ -66,71 +68,80 @@ features = [
 [dependencies.itertools]
 version = "0.15.0"
 
-[dependencies.macaw]
-version = "0.30.0"
-
 [dependencies.re_byte_size]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_data_ui]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_entity_db]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_log]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_log_types]
-version = "0.38.1"
+version = "0.45.0"
+default-features = false
+
+[dependencies.re_math]
+version = "0.33.0"
+
+[dependencies.re_mirror]
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_query]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_renderer]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_sdk_types]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_span]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_tracing]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_ui]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_view]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_viewer_context]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.re_viewport_blueprint]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
 
 [dependencies.walkers]
-version = "0.58.0"
+version = "0.66.1"
+default-features = false
+package = "re_walkers"
 
 [dev-dependencies.re_test_context]
-version = "0.38.1"
+version = "0.45.0"
 default-features = false
+
+[target."cfg(rerun_workspace_hack)".dependencies.re_workspace_hack]
+version = "0.0.0"
 
 [lints.clippy]
 allow_attributes = "warn"
@@ -194,6 +205,8 @@ or_fun_call = "warn"
 path_buf_push_overwrite = "warn"
 pathbuf_init_then_push = "warn"
 precedence_bits = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
 pub_without_shorthand = "warn"
 rc_mutex = "warn"
 redundant_closure_for_method_calls = "allow"
@@ -202,7 +215,7 @@ ref_patterns = "allow"
 rest_pat_in_fully_bound_structs = "warn"
 return_and_then = "warn"
 return_self_not_must_use = "allow"
-self_named_module_files = "allow"
+self_named_module_files = "warn"
 set_contains_or_insert = "warn"
 significant_drop_tightening = "allow"
 similar_names = "allow"
@@ -229,6 +242,7 @@ unnecessary_safety_doc = "warn"
 unnecessary_self_imports = "warn"
 unnecessary_struct_initialization = "warn"
 unreadable_literal = "allow"
+unused_async_trait_impl = "allow"
 unused_peekable = "warn"
 unused_rounding = "warn"
 unused_trait_names = "warn"
@@ -252,19 +266,28 @@ priority = -1
 
 [lints.rust]
 absolute_paths_not_starting_with_crate = "warn"
+ambiguous_negative_literals = "warn"
+deprecated_in_future = "warn"
 elided_lifetimes_in_paths = "warn"
+impl_trait_redundant_captures = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
 non_ascii_idents = "warn"
 noop_method_call = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
 rust_2021_prelude_collisions = "warn"
 semicolon_in_expressions_from_macros = "warn"
 trivial_casts = "allow"
 trivial_numeric_casts = "warn"
+unit_bindings = "warn"
 unknown_lints = "deny"
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "warn"
 unused_extern_crates = "warn"
 unused_import_braces = "warn"
 unused_lifetimes = "warn"
+unused_macro_rules = "warn"
 unused_qualifications = "allow"
 
 [lints.rust.future_incompatible]
@@ -282,7 +305,10 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "deny"
 priority = 0
-check-cfg = ["cfg(TODO)"]
+check-cfg = [
+    "cfg(TODO)",
+    "cfg(rerun_workspace_hack)",
+]
 
 [lints.rustdoc]
 all = "warn"

@@ -6,21 +6,28 @@ pub(crate) fn create(
     token: re_viewer::MainThreadToken,
 ) -> Result<re_viewer::App, Box<dyn std::error::Error + Send + Sync>> {
     re_viewer::customize_eframe_and_setup_renderer(cc)?;
+    crate::terminal::install_keyboard_priority(&cc.egui_ctx);
     let mut viewer = re_viewer::App::new(
         token,
-        re_viewer::build_info(),
+        rerun::external::re_build_info::BuildInfo {
+            version: rerun::external::re_build_info::CrateVersion::LOCAL,
+            ..rerun::external::re_build_info::cargo_build_info!()
+        },
         re_viewer::AppEnvironment::Custom("Mission Control".into()),
         re_viewer::StartupOptions::default(),
         cc,
         None,
         re_viewer::AsyncRuntimeHandle::from_current_tokio_runtime_or_wasmbindgen()?,
     );
+    crate::terminal::install_font(&cc.egui_ctx);
     viewer.add_view_class::<crate::custom_map::FiuMap>(
         re_sdk_types::reflection::ViewReflection {
+            property_archetypes: vec![],
             applicability: re_sdk_types::reflection::ViewApplicability::Archetypes(vec![
                 <re_sdk_types::archetypes::GeoPoints as re_sdk_types::Archetype>::name(),
                 <re_sdk_types::archetypes::GeoLineStrings as re_sdk_types::Archetype>::name(),
             ]),
+            ..Default::default()
         },
     )?;
     Ok(viewer)
@@ -34,11 +41,10 @@ pub(crate) struct TelemetryReceiver {
 }
 
 pub(crate) fn telemetry_receiver() -> Result<TelemetryReceiver, Box<dyn std::error::Error>> {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let address = probe.local_addr()?;
-    drop(probe);
+    let listener = re_grpc_server::ServerListener::bind("127.0.0.1:0".parse()?)?;
+    let address = listener.local_addr();
     let (messages, server) = re_grpc_server::spawn_with_recv(
-        address,
+        listener,
         Default::default(),
         re_grpc_server::shutdown::never(),
     );

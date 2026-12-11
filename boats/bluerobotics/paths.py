@@ -27,11 +27,12 @@ def log_directory():
     return Path(override).expanduser() if override else shared.data_directory() / 'logs' / current_profile().name
 
 
-def session_path(label='live'):
+def session_path(label='live', *, create_directory=True):
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     name = f'{label}_{stamp}'
     directory = log_directory() / name
-    directory.mkdir(parents=True, exist_ok=False)
+    if create_directory:
+        directory.mkdir(parents=True, exist_ok=False)
     return directory / name
 
 

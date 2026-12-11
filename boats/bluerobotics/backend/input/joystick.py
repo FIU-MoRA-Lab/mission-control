@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 import queue
+import sys
+import time
 from boats.bluerobotics.backend.input.calibration import StickCalibration
 
 try:
@@ -77,52 +79,113 @@ class JoystickReader(threading.Thread):
         return int(value * 1000)
 
     def run(self):
+        while self.running:
+            try:
+                if (sys.platform != "darwin" or not self._run_macos_gamepad()) and self.running:
+                    self._run_hid()
+            except Exception as exc:
+                self.error = f"Joystick read failed: {exc}"
+                self._publish((0, 0, "NO JOYSTICK"))
+            # Discover controllers connected after startup, and recover after
+            # unplugging one. Never carry calibration between physical devices.
+            if self.running:
+                self.calibration = StickCalibration()
+                for _ in range(10):
+                    if not self.running:
+                        break
+                    time.sleep(0.05)
+
+    def _run_macos_gamepad(self):
+        from boats.bluerobotics.backend.input.macos_gamepad import MacOSGameController
+
+        gamepad = MacOSGameController()
+        try:
+            if not gamepad.open():
+                return False
+            self.error = ""
+            self._publish((0, 0, f"GAMEPAD · {gamepad.name}"))
+            last_control_sample = 0.0
+            while self.running:
+                positions = gamepad.read_positions()
+                self.calibration.expire()
+                corrected = self.calibration.update(positions)
+                throttle, yaw = (int(max(-1.0, min(1.0, corrected[name] * 1.1)) * 1000)
+                                 for name in ("left_y", "right_x"))
+                if self.calibration.snapshot()["pending"]:
+                    throttle = yaw = 0
+                sample = (throttle, yaw, "GAMEPAD", positions, list(positions.values()), time.time_ns())
+                if self.live_callback:
+                    self.live_callback(*sample)
+                if time.monotonic() - last_control_sample >= 0.05:
+                    self._publish(sample)
+                    last_control_sample = time.monotonic()
+                time.sleep(0.008)
+            return True
+        except Exception as exc:
+            self.error = f"Game controller read failed: {exc}"
+            self._publish((0, 0, "NO JOYSTICK"))
+            self.calibration = StickCalibration()
+            return False
+        finally:
+            gamepad.close()
+
+    def _run_hid(self):
         if not _HID_AVAILABLE:
             self.error = "Joystick HID library unavailable; run uv sync and restart"
             self._publish((0, 0, "NO JOYSTICK"))
             return
-        import time
         gamepad = None
         try:
-            device_info = None
-            for d in hid.enumerate():
-                if "logitech" in d.get("manufacturer_string", "").lower() or "logitech" in d.get("product_string", "").lower() or d.get("vendor_id") == 0x046d:
-                    device_info = d
-                    break
-            if not device_info:
-                self.error = "No supported Logitech joystick detected"
+            from boats.bluerobotics.backend.input.hid_gamepad import HIDGamepad
+
+            decoder = None
+            failures = []
+            for device_info in hid.enumerate():
+                if device_info.get("usage_page") != 1 or device_info.get("usage") not in {4, 5, 8}:
+                    continue
+                candidate = hid.device()
+                try:
+                    candidate.open_path(device_info["path"])
+                    decoder = HIDGamepad(candidate.get_report_descriptor())
+                    candidate.set_nonblocking(0)
+                except Exception as exc:
+                    failures.append(str(exc))
+                    candidate.close()
+                    continue
+                gamepad = candidate
+                break
+            if gamepad is None:
+                self.error = "No joystick detected" if not failures else f"Joystick unavailable: {'; '.join(failures)}"
                 self._publish((0, 0, "NO JOYSTICK"))
                 return
 
-            gamepad = hid.device()
-            gamepad.open_path(device_info["path"])
-            gamepad.set_nonblocking(0)
-
-            name = device_info.get("product_string", "Logitech Dual Action")
+            self.error = ""
+            name = device_info.get("product_string") or "Joystick"
             self._publish((0, 0, f"GAMEPAD · {name}"))
 
             axes = {"throttle": 0, "yaw": 0}
             positions = dict.fromkeys(("left_x", "left_y", "right_x", "right_y"), 0.0)
-            raw_axes = [128] * 4
+            raw_axes = []
+            have_positions = False
 
             last_control_sample = 0.0
             while self.running:
                 # Read each report as it arrives instead of accumulating a 20 Hz backlog.
-                data = gamepad.read(64, 8)
+                data = gamepad.read(max(64, decoder.report_size), 8)
                 self.calibration.expire()
-                if data and len(data) >= 4:
-                    # Logitech Dual Action maps:
-                    # data[0] = Left X, data[1] = Left Y
-                    # data[2] = Right X, data[3] = Right Y
-                    raw_axes = list(data[:4])
-                    positions = self.decode_positions(data)
+                decoded = decoder.decode(data)
+                if decoded is not None:
+                    positions, raw_axes = decoded
+                    have_positions = True
                     corrected = self.calibration.update(positions)
                     axes["throttle"] = int(max(-1.0, min(1.0, corrected["left_y"] * 1.1)) * 1000)
                     axes["yaw"] = int(max(-1.0, min(1.0, corrected["right_x"] * 1.1)) * 1000)
+                if not have_positions:
+                    continue
                 if self.calibration.snapshot()["pending"]:
                     axes = {"throttle": 0, "yaw": 0}
                 sample = (axes["throttle"], axes["yaw"], "GAMEPAD", positions.copy(), raw_axes.copy(), time.time_ns())
-                if data and self.live_callback:
+                if decoded is not None and self.live_callback:
                     self.live_callback(*sample)
                 # Control state/recording keep their 20 Hz cadence, independently of display.
                 if time.monotonic() - last_control_sample >= 0.05:

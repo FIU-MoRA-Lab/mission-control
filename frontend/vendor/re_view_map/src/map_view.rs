@@ -1,9 +1,6 @@
-use std::mem::size_of;
-
 use egui::{Modifiers, NumExt as _, Rect, Response};
 use re_data_ui::{DataUi as _, item_ui};
 use re_entity_db::InstancePathHash;
-use re_log_types::EntityPath;
 use re_renderer::view_builder::ViewBuilderError;
 use re_renderer::{ViewBuilder, ViewPickingConfiguration};
 use re_sdk_types::blueprint::archetypes::{MapBackground, MapZoom};
@@ -11,11 +8,10 @@ use re_sdk_types::blueprint::components::{MapProvider, ZoomLevel};
 use re_sdk_types::{View as _, ViewClassIdentifier};
 use re_ui::{Help, IconText, icons, list_item};
 use re_viewer_context::{
-    DataResultInteractionAddress, IdentifiedViewSystem as _, Item, StoreViewContext, SystemCommand,
+    DataResultInteractionAddress, IdentifiedViewSystem as _, Item, SystemCommand,
     SystemCommandSender as _, SystemExecutionOutput, UiLayout, ViewClass, ViewClassExt as _,
-    ViewClassLayoutPriority, ViewClassRegistryError, ViewHighlights, ViewId, ViewQuery,
-    ViewSpawnHeuristics, ViewState, ViewStateExt as _, ViewSystemExecutionError,
-    ViewSystemRegistrator, ViewerContext, gpu_bridge,
+    ViewClassRegistryError, ViewContext, ViewHighlights, ViewQuery, ViewSpawnHeuristics, ViewState,
+    ViewStateExt as _, ViewSystemExecutionError, ViewSystemRegistrator, ViewerContext, gpu_bridge,
 };
 use re_viewport_blueprint::ViewProperty;
 use walkers::{HttpTiles, Map, MapMemory, Tiles};
@@ -147,8 +143,6 @@ impl ViewClass for MapView {
         system_registry.register_visualizer::<GeoPointsVisualizer>()?;
         system_registry.register_visualizer::<GeoLineStringsVisualizer>()?;
 
-        re_viewer_context::AnnotationContextStoreSubscriber::subscription_handle();
-
         Ok(())
     }
 
@@ -161,10 +155,6 @@ impl ViewClass for MapView {
         Some(1.0)
     }
 
-    fn layout_priority(&self) -> ViewClassLayoutPriority {
-        ViewClassLayoutPriority::default()
-    }
-
     fn supports_visible_time_range(&self) -> bool {
         true
     }
@@ -172,45 +162,27 @@ impl ViewClass for MapView {
     fn spawn_heuristics(
         &self,
         ctx: &ViewerContext<'_>,
-        include_entity: &dyn Fn(&EntityPath) -> bool,
+        spawn_context: re_viewer_context::ViewSpawnContext,
     ) -> ViewSpawnHeuristics {
-        re_tracing::profile_function!();
-
-        // Spawn a single map view at the root if any geospatial entity exists.
-        let any_map_entity = [
-            GeoPointsVisualizer::identifier(),
-            GeoLineStringsVisualizer::identifier(),
-        ]
-        .iter()
-        .any(|system_id| {
-            // TODO(grtlr): This looks slow.
-            ctx.indicated_entities_per_visualizer
-                .get(system_id)
-                .is_some_and(|indicated_entities| indicated_entities.iter().any(include_entity))
-        });
-
-        if any_map_entity {
-            ViewSpawnHeuristics::root()
-        } else {
-            ViewSpawnHeuristics::empty()
-        }
+        re_viewer_context::suggest_root_view_if_indicated_for(
+            ctx,
+            spawn_context,
+            [
+                GeoPointsVisualizer::identifier(),
+                GeoLineStringsVisualizer::identifier(),
+            ],
+        )
     }
 
-    fn selection_ui(
-        &self,
-        ctx: &ViewerContext<'_>,
-        ui: &mut egui::Ui,
-        state: &mut dyn ViewState,
-        space_origin: &EntityPath,
-        view_id: ViewId,
-    ) -> Result<(), ViewSystemExecutionError> {
-        re_ui::list_item::list_item_scope(ui, "map_selection_ui", |ui| {
-            let ctx = self.view_context(ctx, view_id, state, space_origin);
-            re_view::view_property_ui::<MapZoom>(&ctx, ui);
+    fn selection_ui<'a>(
+        &'a self,
+        _ctx: &ViewContext<'_>,
+    ) -> re_viewer_context::ViewSelectionUi<'a> {
+        re_viewer_context::ViewSelectionUi::properties_ui(|ui, ctx| {
+            re_view::view_property_ui::<MapZoom>(ctx, ui);
             ui.label("FIU · Vivid Standard imagery · EPSG:4326 metadata");
-        });
-
-        Ok(())
+            Ok(())
+        })
     }
 
     fn ui(
@@ -324,7 +296,12 @@ impl ViewClass for MapView {
                 .drag_pan_buttons(buttons),
         );
         let map_rect = map_response.rect;
-        let projector = walkers::Projector::new(map_rect, map_memory, default_center_position);
+        let projector = walkers::Projector::new(
+            map_rect,
+            &walkers::MercatorProjection,
+            map_memory,
+            default_center_position,
+        );
 
         if !editing && map_response.double_clicked() {
             map_memory.follow_my_position();
@@ -350,14 +327,7 @@ impl ViewClass for MapView {
         let picking_config = if editing {
             None
         } else {
-            handle_picking_and_ui_interactions(
-                &ctx.active_recording_store_view_context(),
-                ui.ctx(),
-                query,
-                state,
-                map_response.clone(),
-                map_rect,
-            )
+            handle_picking_and_ui_interactions(ctx, ui.ctx(), query, state, &map_response, map_rect)
         };
 
         let mut view_builder = create_view_builder(
@@ -438,7 +408,7 @@ fn create_view_builder(
             resolution_in_pixel,
 
             // Camera looking at a ui coordinate world.
-            view_from_world: macaw::IsoTransform::from_translation(-glam::vec3(
+            view_from_world: re_math::IsoTransform::from_translation(-glam::vec3(
                 view_rect.left(),
                 view_rect.top(),
                 0.0,
@@ -451,6 +421,7 @@ fn create_view_builder(
             },
             // No transform after view/projection needed.
             viewport_transformation: re_renderer::RectTransform::IDENTITY,
+            mirror: re_mirror::Mirror::NONE,
             pixels_per_point,
             outline_config: highlights
                 .any_outlines()
@@ -467,11 +438,11 @@ fn create_view_builder(
 
 /// Handle picking and related ui interactions.
 fn handle_picking_and_ui_interactions(
-    ctx: &StoreViewContext<'_>,
+    ctx: &ViewerContext<'_>,
     egui_ctx: &egui::Context,
     query: &ViewQuery<'_>,
     state: &mut MapViewState,
-    map_response: Response,
+    map_response: &Response,
     map_rect: Rect,
 ) -> Option<ViewPickingConfiguration> {
     let picking_readback_identifier = query.view_id.hash();
@@ -489,7 +460,8 @@ fn handle_picking_and_ui_interactions(
             &mut state.last_gpu_picking_result,
         );
 
-        handle_ui_interactions(ctx, query, map_response, picking_result);
+        let view_ctx = MapView.view_context(ctx, query.view_id, state, query.space_origin);
+        handle_ui_interactions(&view_ctx, query, map_response, picking_result);
 
         // TODO(ab, andreas): this part is copy-pasted-modified from spatial view and should be factored as an utility
 
@@ -525,21 +497,30 @@ fn handle_picking_and_ui_interactions(
 
 /// Handle all UI interactions based on the currently picked instance (if any).
 fn handle_ui_interactions(
-    ctx: &StoreViewContext<'_>,
+    view_ctx: &ViewContext<'_>,
     query: &ViewQuery<'_>,
-    mut map_response: Response,
+    map_response: &Response,
     picked_instance: Option<InstancePathHash>,
 ) {
-    if let Some(instance_path) = picked_instance.and_then(|hash| hash.resolve(ctx.db)) {
+    let ctx = view_ctx.viewer_ctx;
+    if let Some(instance_path) = picked_instance.and_then(|hash| hash.resolve(ctx.recording())) {
         // TODO(andreas): GPU picking doesn't tell us which visualizer produced the result.
         // We need to add the ability to look up the visualizer id when using GPU-based picking.
         let visualizer = None;
 
-        map_response = map_response.on_hover_ui_at_pointer(|ui| {
-            list_item::list_item_scope(ui, "map_hover", |ui| {
-                item_ui::instance_path_button(ctx, ui, Some(query.view_id), &instance_path);
+        view_ctx.show_view_tooltip(|| {
+            map_response.clone().on_hover_ui_at_pointer(|ui| {
+                let store_ctx = ctx.active_recording_store_view_context();
+                list_item::list_item_scope(ui, "map_hover", |ui| {
+                    item_ui::instance_path_button(
+                        &store_ctx,
+                        ui,
+                        Some(query.view_id),
+                        &instance_path,
+                    );
 
-                instance_path.data_ui(ctx, ui, UiLayout::Tooltip);
+                    instance_path.data_ui(&store_ctx, ui, UiLayout::Tooltip);
+                });
             });
         });
 
@@ -550,7 +531,7 @@ fn handle_ui_interactions(
         };
 
         ctx.handle_select_hover_drag_interactions(
-            &map_response,
+            map_response,
             Item::DataResult(address.clone()),
             false,
         );
@@ -576,13 +557,11 @@ fn handle_ui_interactions(
 /// On native targets, it configures a cache directory.
 fn http_options(_ctx: &ViewerContext<'_>) -> walkers::HttpOptions {
     cfg_select! {
-        target_arch = "wasm32" => { Default::default() }
-        _ => {
-            walkers::HttpOptions {
-                cache: _ctx.app_options().cache_subdirectory("map_view"),
-                ..Default::default()
-            }
-        }
+        target_arch = "wasm32" => Default::default(),
+        _ => walkers::HttpOptions {
+            cache: _ctx.app_options().cache_subdirectory("map_view"),
+            ..Default::default()
+        },
     }
 }
 

@@ -64,9 +64,9 @@ impl MissionControl {
         if self.thruster_limit_draft.is_some() {
             self.thruster_limit_draft = Some(draft);
         }
-        ui.small(limits["status"].as_str().unwrap_or("Read vehicle limits before adjusting."));
-        ui.small("Disarm between adjustments. Limits scale forward and reverse output around neutral and persist on the autopilot. 100% restores the original range.");
-        ui.small("Keep the weaker thruster at 100%; reduce the stronger side until straight runs balance. Percentages describe output range, not measured RPM or thrust.");
+        if let Some(status) = limits["status"].as_str().filter(|status| !status.is_empty()) {
+            ui.small(status);
+        }
     }
 
     /// Live telemetry belongs to the window chrome, outside the workspace tabs.
@@ -146,7 +146,6 @@ impl MissionControl {
                 } else {
                     "Viewing the live recording."
                 });
-            ui.small("LIVE VEHICLE");
             ui.separator();
             ui.label("Speed");
             ui.monospace(value("speed", 1, " m/s"));
@@ -170,17 +169,17 @@ impl MissionControl {
                     self.number("lon")
                 ));
             }
-            ui.small(format!(
+            ui.label(format!(
                 "Fix {} · {} satellites",
                 value("fix", 0, ""),
                 value("satellites", 0, "")
             ));
             ui.separator();
             if self.is_surveyor() {
-                ui.small(format!("Battery {}", value("battery_pct", 0, "%")))
+                ui.label(format!("Battery {}", value("battery_pct", 0, "%")))
                     .on_hover_text("Estimated from NMEA charge remaining / (charge remaining + charge used).");
             } else {
-                ui.small(format!("Battery {}", value("battery_v", 1, " V")));
+                ui.label(format!("Battery {}", value("battery_v", 1, " V")));
             }
         });
     }
@@ -310,7 +309,12 @@ impl MissionControl {
                     }
                 }
             });
-            ui.separator();
+        });
+    }
+
+    pub(crate) fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Joystick");
+        ui.add_enabled_ui(self.ready, |ui| {
             let manual_toggle = ui
                 .scope(|ui| {
                     if self.manual {
@@ -337,16 +341,7 @@ impl MissionControl {
                     self.pause();
                 }
             }
-            ui.small("Left stick: throttle · right stick: steering. Esc stops. Focus loss pauses.");
         });
-    }
-
-    pub(crate) fn controls(&mut self, ui: &mut egui::Ui) {
-        if !self.is_surveyor() {
-            self.thruster_limit_controls(ui);
-            ui.separator();
-        }
-        ui.heading("Joystick");
         let connected = self.joystick["connected"].as_bool() == Some(true);
         ui.colored_label(
             if connected { GREEN } else { AMBER },
@@ -376,11 +371,14 @@ impl MissionControl {
         if let Some(status) = self.joystick["calibration"]["status"].as_str() {
             ui.small(status);
         }
-        ui.small("Release both sticks to calibrate. Enable joystick again when finished.");
         ui.horizontal(|ui| {
-            for (stick, label) in [("left", "Left · throttle"), ("right", "Right · steering")] {
+            for (stick, label, axis) in [
+                ("left", "Left · throttle", "throttle"),
+                ("right", "Right · steering", "yaw"),
+            ] {
                 ui.vertical(|ui| {
-                    ui.small(label);
+                    let percent = self.state["manual"][axis].as_f64().unwrap_or(0.0) / 10.0;
+                    ui.small(format!("{label} {percent:+.0}%"));
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(120.0, 120.0), egui::Sense::hover());
                     let center = rect.center();
@@ -426,14 +424,6 @@ impl MissionControl {
                 });
             }
         });
-        ui.small("Green: filtered input · outline: raw stick position");
-        ui.horizontal(|ui| {
-            let throttle = self.state["manual"]["throttle"].as_f64().unwrap_or(0.0) / 10.0;
-            let steering = self.state["manual"]["yaw"].as_f64().unwrap_or(0.0) / 10.0;
-            ui.monospace(format!(
-                "Throttle {throttle:+.0}% · Steering {steering:+.0}%"
-            ));
-        });
         ui.collapsing("Control diagnostics", |ui| {
             if self.is_surveyor() {
                 let output=&self.state["last_command"];
@@ -455,6 +445,10 @@ impl MissionControl {
             }
             ui.small("Outgoing protocol fields are available in Recordings & layers → Sent.");
         });
+        if !self.is_surveyor() {
+            ui.separator();
+            self.thruster_limit_controls(ui);
+        }
         ui.separator();
         ui.heading("Backend health");
         if let Some(age) = self.state["health"]["heartbeat_age"].as_f64() {

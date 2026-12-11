@@ -90,12 +90,11 @@ impl MissionControl {
 
     pub(crate) fn plots(&mut self, ui: &mut egui::Ui) {
         self.sync_plot_recording();
-        ui.heading("Data layers");
-        ui.label("Choose a chart preset or individual fields. Geographic readings also appear on the map.");
+        ui.heading("Show on charts & map");
         ui.small(if self.plot_source == "live" {
-            "Editing the selected live recording"
+            "Live recording · display only"
         } else {
-            "Editing the selected recording"
+            "Replay · display only"
         });
         if self.plot_target.is_none()
             || (self.plot_source == "replay" && self.plot_recording.is_null())
@@ -151,7 +150,12 @@ impl MissionControl {
         if self.boat == "surveyor" {
             ui.small("Surveyor speed-over-ground plots require valid GPS VTG data; PSEAD speed is a commanded target. Thrust plots compare requested, sent, and reported command percentages.");
         } else if matches!(preset.as_str(), "controls" | "throttle" | "steering") {
-            ui.small("Overlay scale: PWM µs. Requested and MANUAL_CONTROL inputs use 1500 + value × 0.5. Servo 1/3 are output commands, not measured thrust; left/right assignment is unverified. Raw fields remain available below.");
+            ui.small("Input: 1500 = neutral · outputs: commands")
+                .on_hover_text(
+                    "Input charts use a common PWM-equivalent scale: 1500 + input × 0.5. \
+                 Motor output charts show autopilot commands, not measured thrust. \
+                 Output numbers identify channels; left/right assignment is unverified.",
+                );
         } else if preset == "thruster_feedback" {
             ui.small("Reported RPM indicates motor rotation when feedback is available. Current indicates electrical load; voltage indicates supply power. Battery current includes other equipment. Servo 1/3 are commands, not measured motion or thrust. Feedback charts appear only for available telemetry; ESC/RPM channel mapping must be verified.");
         } else if preset == "state_changes" {
@@ -197,11 +201,22 @@ impl MissionControl {
                 changed = true;
             }
         });
+        let names_id = egui::Id::unique("show-protocol-names");
+        let mut show_protocol = ui
+            .ctx()
+            .data_mut(|data| data.get_persisted::<bool>(names_id).unwrap_or(false));
+        if ui
+            .checkbox(&mut show_protocol, "Show protocol names")
+            .changed()
+        {
+            ui.ctx()
+                .data_mut(|data| data.insert_persisted(names_id, show_protocol));
+        }
         ui.separator();
         let mut groups = BTreeMap::<String, Vec<&serde_json::Value>>::new();
         for field in &schema {
             let text = format!(
-                "{} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {}",
                 field["label"],
                 field["unit"],
                 field["group"],
@@ -209,7 +224,9 @@ impl MissionControl {
                 field["category"],
                 field["tags"],
                 field["description"],
-                field["display_label"]
+                field["display_label"],
+                field["ui_label"],
+                field["ui_unit"]
             )
             .to_lowercase();
             if search.is_empty() || text.contains(&search) {
@@ -227,9 +244,12 @@ impl MissionControl {
         for (group, mut fields) in groups {
             fields.sort_by_key(|field| {
                 let stage = match field["stage"].as_str().unwrap_or("") {
-                    "requested" | "display" => 0,
-                    "sent" => 1,
-                    _ => 2,
+                    "input" => 0,
+                    "requested" => 1,
+                    "sent" => 2,
+                    "received" => 3,
+                    "display" => 4,
+                    _ => 5,
                 };
                 (stage, field["label"].as_str().unwrap_or(""))
             });
@@ -241,7 +261,12 @@ impl MissionControl {
                 .split_once(" · ")
                 .map(|(_, label)| label)
                 .unwrap_or(&group);
-            egui::CollapsingHeader::new(format!("{group_label} · {enabled}/{}", fields.len()))
+            let group_label = if group_label == "Diagnostic overlays" {
+                "Input comparisons"
+            } else {
+                group_label
+            };
+            egui::CollapsingHeader::new(format!("{group_label} · {enabled} shown"))
                 .id_salt((self.plot_source.as_str(), group.as_str(), search.is_empty()))
                 .default_open(
                     group.starts_with("04")
@@ -249,13 +274,6 @@ impl MissionControl {
                         || !search.is_empty(),
                 )
                 .show(ui, |ui| {
-                    if let Some(help) = fields
-                        .first()
-                        .and_then(|field| field["category_help"].as_str())
-                        .filter(|help| !help.is_empty())
-                    {
-                        ui.small(help);
-                    }
                     ui.horizontal(|ui| {
                         if ui.small_button("Show available").clicked() {
                             for field in &fields {
@@ -276,29 +294,24 @@ impl MissionControl {
                             changed = true;
                         }
                     });
+                    let mut previous_section = "";
                     for field in fields {
+                        let section = field_section(field);
+                        if section != previous_section {
+                            ui.add_space(6.0);
+                            ui.strong(section);
+                            previous_section = section;
+                        }
                         let id = field["id"].as_str().unwrap_or("");
-                        let label = field["display_label"]
+                        let label = field_label(field);
+                        let unit = field["ui_unit"]
                             .as_str()
-                            .or_else(|| field["label"].as_str())
-                            .unwrap_or(id);
-                        let unit = field["unit"].as_str().unwrap_or("");
+                            .or_else(|| field["unit"].as_str())
+                            .unwrap_or("");
                         let text = if unit.is_empty() {
-                            label.to_owned()
+                            label
                         } else {
                             format!("{label} · {unit}")
-                        };
-                        let text = if field["kind"] == "telemetry" || field["kind"] == "diagnostic"
-                        {
-                            text
-                        } else {
-                            let direction = field["direction"].as_str().unwrap_or("raw");
-                            let availability = if field["available"] == false {
-                                " · waiting for data"
-                            } else {
-                                ""
-                            };
-                            format!("{direction} · {text}{availability}")
                         };
                         let mut visible = selected.contains(id);
                         let mut details = format!(
@@ -321,24 +334,39 @@ impl MissionControl {
                         if field["map_path"].is_string() {
                             details.push_str("\nIncludes a geographic reading layer");
                         }
-                        if ui
-                            .add_enabled(
-                                self.ready
-                                    && !self.recording_busy
-                                    && !self.quitting
-                                    && (field["available"] != false || visible),
-                                egui::Checkbox::new(&mut visible, text),
-                            )
-                            .on_hover_text(details)
-                            .changed()
-                        {
-                            if visible {
-                                selected.insert(id.to_owned());
-                            } else {
-                                selected.remove(id);
+                        ui.push_id(id, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        self.ready
+                                            && !self.recording_busy
+                                            && !self.quitting
+                                            && (field["available"] != false || visible),
+                                        egui::Checkbox::new(&mut visible, text),
+                                    )
+                                    .on_hover_text(details)
+                                    .changed()
+                                {
+                                    if visible {
+                                        selected.insert(id.to_owned());
+                                    } else {
+                                        selected.remove(id);
+                                    }
+                                    changed = true;
+                                }
+                                if field["available"] == false {
+                                    ui.weak("No data yet");
+                                }
+                            });
+                            if show_protocol
+                                && field["kind"] != "telemetry"
+                                && field["kind"] != "diagnostic"
+                            {
+                                ui.indent("source", |ui| {
+                                    ui.small(field["label"].as_str().unwrap_or(id));
+                                });
                             }
-                            changed = true;
-                        }
+                        });
                     }
                 });
         }
@@ -353,9 +381,63 @@ impl MissionControl {
             }
             self.command("configure_plots", data);
         }
-        ui.separator();
-        ui.small("Related fields are grouped together: requested input, sent packets and received telemetry. ‘Received’ means received by the ground station, not acknowledgment of a command. Waiting fields become selectable when data arrives.");
-        ui.small("MAVLink units come from the vehicle dialect. Throttle, steering and active thruster outputs are enabled by default. Unknown sensor units are left unspecified. Visibility changes preserve recorded data.");
+    }
+}
+
+fn field_section(field: &serde_json::Value) -> &'static str {
+    if field["kind"] == "diagnostic" {
+        return if field["path"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("/diagnostics/controls/")
+        {
+            "Calculated inputs · 1500 = neutral"
+        } else {
+            "State readings"
+        };
+    }
+    match field["stage"]
+        .as_str()
+        .or_else(|| field["direction"].as_str())
+        .unwrap_or("")
+    {
+        "input" => "Controller input",
+        "requested" => "Requested by controller",
+        "sent" => "Ground station → boat",
+        "received" => "Boat → ground station",
+        "display" => "Display readings",
+        _ => "Sensor readings",
+    }
+}
+
+fn field_label(field: &serde_json::Value) -> String {
+    if let Some(label) = field["ui_label"].as_str() {
+        return label.to_owned();
+    }
+    let raw = field["label"].as_str().unwrap_or("");
+    let (message, name) = raw.split_once('.').unwrap_or(("", raw));
+    match (message, name) {
+        ("MANUAL_CONTROL", "z") | ("RC_CHANNELS" | "RC_CHANNELS_OVERRIDE", "chan3_raw") => {
+            "Throttle".into()
+        }
+        ("MANUAL_CONTROL", "y") | ("RC_CHANNELS" | "RC_CHANNELS_OVERRIDE", "chan1_raw") => {
+            "Steering".into()
+        }
+        ("SERVO_OUTPUT_RAW", name) if name.starts_with("servo") && name.ends_with("_raw") => {
+            format!(
+                "Motor output {} command",
+                name.trim_start_matches("servo").trim_end_matches("_raw")
+            )
+        }
+        ("RC_CHANNELS" | "RC_CHANNELS_OVERRIDE", name)
+            if name.starts_with("chan") && name.ends_with("_raw") =>
+        {
+            format!(
+                "RC channel {}",
+                name.trim_start_matches("chan").trim_end_matches("_raw")
+            )
+        }
+        _ => field["display_label"].as_str().unwrap_or(raw).to_owned(),
     }
 }
 

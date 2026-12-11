@@ -1,5 +1,6 @@
 """Read-only diagnostic projections shared by durable RRDs, live views and MCAP replay."""
 import math
+from boats.bluerobotics.visualization.labels import field_name
 import rerun as rr
 from pymavlink import mavutil
 from boats.bluerobotics.backend.logger.records import numeric_fields
@@ -175,7 +176,7 @@ class RecordDiagnostics:
 
 
 def diagnostic_catalog(paths=None):
-    return [dict(id="/diagnostics/" + name, path="/diagnostics/" + name, label=label,
+    return [dict(id="/diagnostics/" + name, path="/diagnostics/" + name, label=label, ui_label=field_name(dict(path="/diagnostics/" + name, label=label, kind="diagnostic")),
                  unit="" if unit == "0/1" else unit, group="Diagnostics", category="00 · Diagnostic overlays" if name.startswith("controls/") else "11 · Vehicle state",
                  kind="diagnostic", source="Recorded control or message projection", data_type="bool" if unit == "0/1" else "number", default=False,
                  tags=["preset", "derived"], description=description, available=paths is None or "/diagnostics/" + name in paths)

@@ -54,7 +54,7 @@ macro_rules! visualizer {
                     query.iter_visualizer_instruction_for(Self::identifier())
                 {
                     let history =
-                        result.query_archetype_with_history::<$arch>(ctx, query, instruction, None);
+                        result.query_archetype_with_history::<$arch>(ctx, query, instruction);
                     let results =
                         VisualizerInstructionQueryResults::new(instruction, &history, &output);
                     let positions = results.iter_required($arch::$descriptor().component);

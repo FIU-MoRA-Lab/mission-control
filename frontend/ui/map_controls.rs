@@ -336,7 +336,8 @@ mod tests {
                         Map::new(None, memory, center)
                             .drag_pan_buttons(egui::DragPanButtons::MIDDLE),
                     );
-                    let projector = Projector::new(response.rect, memory, center);
+                    let projector =
+                        Projector::new(response.rect, &walkers::MercatorProjection, memory, center);
                     result = (editing, projector.project(center).to_pos2());
                     callback(ui, Some((&projector, &response)), live, &mut follow);
                 });

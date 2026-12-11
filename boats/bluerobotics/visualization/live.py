@@ -13,6 +13,7 @@ class RerunTelemetry:
         self.stream = stream
         self.basemap = basemap
         self.previous_geometry = None
+        self.geometry_paths = set()
         self.previous_route = None
         self.last_status = None
         self.previous_state = {}
@@ -37,6 +38,7 @@ class RerunTelemetry:
             color = [65, 220, 160] if role == "safe_area" else [255, 154, 96] if "fountain" in role else [80, 210, 230]
             path = f"lake/{role}/{index}"
             coords = geom.get("coordinates", [])
+            self.geometry_paths.add(f"geo/{path}")
             if geom["type"] == "Polygon":
                 rings = [[[p[1], p[0]] for p in ring] for ring in coords]
                 self.stream.log(f"geo/{path}", rr.GeoLineStrings(lat_lon=rings, colors=color))
@@ -100,13 +102,14 @@ class RerunTelemetry:
                 if len(self.track) > 1:
                     self.stream.log(f"geo/track/{self.track_block}", rr.GeoLineStrings(lat_lon=[[[p[1],p[0]] for p in self.track]], colors=[100,190,250]))
         elif self.previous_point is not None:
-            self.stream.log("geo/vehicle", rr.Clear(recursive=True))
+            self.stream.log("geo/vehicle", rr.Clear())
             self.previous_point = None
             self.track = []
             self.track_block += 1
         route = json.dumps(state["waypoints"], sort_keys=True)
         if route != self.previous_route:
-            self.stream.log("geo/route", rr.Clear(recursive=True))
+            for path in ("geo/route/waypoints", "geo/route/path"):
+                self.stream.log(path, rr.Clear())
             points = [[wp["lat"], wp["lon"]] for wp in state["waypoints"]]
             if points:
                 self.stream.log("geo/route/waypoints", rr.GeoPoints(lat_lon=points, colors=[255,215,65]))
@@ -115,7 +118,9 @@ class RerunTelemetry:
             self.previous_route = route
         geometry = json.dumps(state["lake"], sort_keys=True)
         if geometry != self.previous_geometry:
-            self.stream.log("geo/lake", rr.Clear(recursive=True))
+            for path in self.geometry_paths:
+                self.stream.log(path, rr.Clear())
+            self.geometry_paths.clear()
             self.geometry(state["lake"])
             self.previous_geometry = geometry
         if state["status"] and state["status"] != self.last_status:

@@ -22,11 +22,16 @@ Run commands from the repository root after following the [installation instruct
 
 In demo mode, enable **Edit route** in the FIU map, add waypoints, and select
 **Start Mission** to simulate navigation. Close the app through its window.
-For live use, configure the vehicle network first; inspect the network helper
-with `uv run python -m boats.bluerobotics.backend.mavlink.network --dry-run`.
+For live use, connect the powered BaseStation/boat Ethernet adapter before launch.
+The `--boat` flag selects and automatically applies the boat's host network
+settings before starting the app: BlueBoat and Heron use `192.168.2.1/24`, and
+Surveyor uses `192.168.0.200/24`. On macOS, approve the administrator prompt if
+the settings need changing; setup failure stops startup. Manual System Settings
+changes are not required. For a preview of BlueBoat's network setup alone, run
+`MISSION_CONTROL_VEHICLE_PROFILE=blueboat uv run python -m boats.bluerobotics.backend.mavlink.network --dry-run`.
 Do not share a MAVLink listening port between processes.
 
-Python and Rust pin Rerun to 0.38.1; upgrade them together.
+Python and Rust pin Rerun to 0.45.0; upgrade them together.
 
 ## Embedded terminal
 
@@ -79,7 +84,7 @@ MAVLink**, enable forwarding to `127.0.0.1:14560`, then run:
 | `--output PREFIX` | File prefix, e.g. `logs/test/session` creates `session.mcap`, `session.jsonl`, and `session.rrd` in `logs/test/`. Default: a timestamped session under `logs/heron/` (unless the log directory is overridden). |
 | `--formats LIST` | Comma-separated formats; default `mcap,jsonl,rrd`. |
 | `--types LIST` | Record only these MAVLink message types, e.g. `HEARTBEAT,GLOBAL_POSITION_INT`; default: all types. |
-| `--joystick` | Also record local Logitech joystick samples; sends no controls. |
+| `--joystick` | Also record local joystick samples; sends no controls. |
 | `--duration SECONDS` | Positive capture duration; default: run until Ctrl-C. |
 | `--baud RATE` | Serial baud rate; default `57600`; unused for UDP. |
 
@@ -94,7 +99,7 @@ separately. See [writer APIs, clocks and QGC setup](../boats/bluerobotics/backen
 
 ## Manual control and backend health
 
-Only the supported Logitech joystick supplies driving input:
+Standard HID joysticks and macOS GameController gamepads supply driving input:
 
 | Input | MANUAL_CONTROL | RC_CHANNELS_OVERRIDE |
 | --- | --- | --- |
@@ -200,7 +205,7 @@ Control-only MCAPs without GPS can open with charts and activity and no track.
 Ground speed, MAVLink RC channel 3 (throttle), RC channel 1 (steering), and
 servo outputs 1 and 3 (thrusters) are enabled initially. **Hide all** clears the
 visible fields; **Essentials** restores those defaults. Control charts wait for
-actual received packets; battery and other fields remain available to select. Groups organize the field list, not the charts.
+actual received packets; battery and other fields remain available to select. Groups organize the field list. Control presets separate input comparisons from motor output commands.
 Hover over a field to see its source, numeric type, and enum (when available).
 Protocol units come from pymavlink's installed ArduPilotMega dialect;
 normalized vehicle telemetry uses meters, seconds, degrees, volts, and percent.
@@ -214,9 +219,11 @@ until left/right assignment is verified. Other servo outputs remain in their
 own group, including zero-valued readings. Group controls show all available
 fields or hide the group; requested input precedes sent and received fields.
 Position, heading/course, speed, GPS quality, and battery groups likewise
-include their related converted and raw values. Exact message.field names
-and sent/received labels distinguish each source. Expected control fields
-without observed samples show "waiting for data" and are disabled.
+include their related converted and raw values. Plain field labels and source subsections distinguish each source.
+**Show protocol names** reveals the exact message.field names when needed.
+Input comparison charts mark 1500 as neutral; motor commands have a separate chart. Source subsections distinguish controller requests, ground station → boat, and
+boat → ground station. Plain control names appear above the exact protocol field.
+Fields without observed samples show "No data yet" and are disabled.
 Search includes descriptions and tags; hover explains
 the source, units, scaling, and overlapping readings.
 
@@ -280,7 +287,7 @@ the satellite imagery; the companion GeoJSON metadata clips valid coverage.
 The backend reprojects it into Web Mercator tiles for the native map. GPS logs
 can therefore overlay the imagery directly without converting data to pixels.
 
-`frontend/vendor/re_view_map/` is a small, pinned adaptation of Rerun 0.38.1 that
+`frontend/vendor/re_view_map/` is a small, pinned adaptation of Rerun 0.45.0 that
 uses the local authenticated FIU tile server instead of online tile providers.
 Rerun still provides geographic rendering, picking, pan/zoom, and timeline
 queries. The default workspace contains only the FIU map. The waypoint editor
@@ -289,8 +296,13 @@ and mission import still accept routes outside the FIU imagery coverage.
 
 ## Input and shutdown
 
-Enable joystick input, then use the Logitech HID adapter. Left-stick Y controls
-throttle; right-stick X controls steering. Keyboard and UI/API axis commands are
+Connect a USB or Bluetooth joystick, then enable joystick input. Controllers
+are discovered automatically, including after startup or disconnection. On macOS,
+Apple’s GameController framework takes priority; other standard HID joysticks
+are decoded using their report descriptors, without a vendor filter. Left-stick Y
+controls throttle; right-stick X controls steering. Two-axis joysticks use Y for
+throttle and X for steering. Devices with proprietary protocols or ambiguous
+axis layouts may require a driver or mapping support. Keyboard and UI/API axis commands are
 disabled. **Stop vehicle** or Esc invokes Heron's emergency stop. Focus loss,
 native file dialogs, confirmation dialogs, replay loading, and input disable
 pause teleoperation.
@@ -304,7 +316,7 @@ For larger offsets, select **Recalibrate sticks**, release both sticks, and hold
 them still for one second. Manual calibration accepts offsets up to 30% of
 travel and times out after ten seconds. It pauses driving; select **Enable
 joystick** again after calibration finishes. Calibration lasts for the current
-app session and is learned again on restart.
+controller connection and is learned again after reconnecting or restarting.
 
 The UI shows each stick as a circle with crosshairs, a green filtered input dot,
 and an outline showing the raw position.
@@ -315,7 +327,8 @@ reports as they arrive, and the native pipe feed refreshes at up to 120 Hz. Posi
 are normalized to −1…1 (X right, Y up), before the driving deadzone/gain. Samples
 are recorded by a separate worker at the control sampling cadence (20 Hz) in MCAP/JSONL as `/input/JOYSTICK`
 and in RRD as `/telemetry/joystick/left_x`, `left_y`, `right_x`, and `right_y`.
-The MCAP also retains the four original HID axis values, acquisition timestamps,
+The MCAP also retains the four original HID axis values (or normalized native
+gamepad axis values), acquisition timestamps,
 and input status. A full recording queue reports dropped samples without blocking
 live input. Select
 the joystick position fields in Recordings & layers to plot them live or in replay.
@@ -337,7 +350,13 @@ The command API uses an ephemeral loopback port and random bearer token. The
 separate Rerun gRPC telemetry receiver also binds loopback. Viewing a replay
 never sends recorded commands to the vehicle.
 
-Each recording session creates one folder inside `logs/heron/`, with a matching
+For every boat, opening and closing the app without pressing **Record**
+creates no recording files or session folder. Live charts continue updating while
+paused. Heron and BlueBoat backend diagnostic logs are kept separately under
+`state/<boat>/diagnostics/`.
+
+Pressing **Record** creates one session folder inside `logs/heron/` (or
+`logs/blueboat/`), with a matching
 MCAP, RRD, and JSON Lines file:
 
 ```text

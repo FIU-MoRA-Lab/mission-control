@@ -108,12 +108,12 @@ class SurveyorVisualization:
         self.recorder, self.tiles, self.url = recorder, tiles, url
         self.basemap = tiles.metadata() if tiles is not None else None
         self.lock = threading.RLock()
-        self.stream = ViewerStream(Path(recorder.output_path).with_suffix(".rrd"), url)
+        self._processing_event = False
+        self._lake = None
+        self.stream = ViewerStream(Path(recorder.output_path).with_suffix(".rrd"), url,
+                                   recording_enabled=lambda: recorder._recording or self._processing_event)
         self.mcap_path = Path(recorder.output_path).with_suffix(".mcap")
-        self.mcap_file = partial_path(self.mcap_path).open("xb")
-        self.writer = Writer(self.mcap_file)
-        self.writer.start(profile="surveyor", library="mission-control")
-        self.schema = self.writer.register_schema(name="surveyor.event.v1", encoding="jsonschema", data=b'{"type":"object"}')
+        self.mcap_file = self.writer = self.schema = None
         self.channels = {}
         self.fields = {f"/surveyor/{kind}/{name}": descriptor(
                             f"/surveyor/{kind}/{name}", None, kind) | {"available": False}
@@ -144,10 +144,39 @@ class SurveyorVisualization:
         self.stream.send_blueprint(blueprint(catalog=catalog, visible_fields=chart_presets(catalog)[1]["visible_fields"], preset="controls", presets=PRESETS))
         from boats.bluerobotics.backend.camera import placeholder
         self.stream.log("camera/image", rr.EncodedImage(contents=placeholder("Waiting for Surveyor camera"), media_type="image/jpeg"), static=True)
+        recorder.subscribe_start(self.start_recording)
         recorder.subscribe(self.event)
+
+    def start_recording(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.stream.writer.open()
+            if self.writer is None:
+                self.mcap_path.parent.mkdir(parents=True, exist_ok=True)
+                self.mcap_file = partial_path(self.mcap_path).open("xb")
+                self.writer = Writer(self.mcap_file)
+                self.writer.start(profile="surveyor", library="mission-control")
+                self.schema = self.writer.register_schema(name="surveyor.event.v1", encoding="jsonschema", data=b'{"type":"object"}')
+            self._last_values.clear()
+            self.last_gps = self.last_gps_ns = self.last_route = None
+            self.track = []
+            self.block += 1
+            for path, field in self.fields.items():
+                spec = field_spec(field["group"], path.rsplit("/", 1)[-1])
+                if spec is not None:
+                    description, unit, value_type = spec
+                    self.stream.log(path + "/schema", rr.AnyValues(
+                        sentence_type=field["group"], description=description, unit=unit, protocol_type=value_type,
+                    ), static=True)
+            catalog = list(self.fields.values())
+            self.stream.send_blueprint(blueprint(catalog=catalog, visible_fields=chart_presets(catalog)[1]["visible_fields"], preset="controls", presets=PRESETS))
+            if self._lake is not None:
+                self.geometry(self._lake)
 
     def geometry(self, lake):
         with self.lock:
+            self._lake = lake
             for index, feature in enumerate(lake.get("features", [])):
                 geometry=feature["geometry"]
                 if geometry["type"]=="Polygon":
@@ -191,6 +220,14 @@ class SurveyorVisualization:
             self.stream.log(path, rr.AnyValues(value=str(value)))
 
     def event(self, event):
+        with self.lock:
+            self._processing_event = True
+            try:
+                self._event(event)
+            finally:
+                self._processing_event = False
+
+    def _event(self, event):
         with self.lock:
             # Admission is controlled by SurveyorRecorder. Already-admitted
             # events must still drain into MCAP/RRD after Pause or Save.
@@ -251,7 +288,7 @@ class SurveyorVisualization:
                     self.track.append(self.last_gps)
                     if len(self.track) > 1: self.stream.log(f"geo/track/{self.block}", rr.GeoLineStrings(lat_lon=[self.track], colors=[100,190,250]))
                 elif map_position and not has_fix:
-                    if self.last_gps is not None: self.stream.log("geo/vehicle",rr.Clear(recursive=True))
+                    if self.last_gps is not None: self.stream.log("geo/vehicle",rr.Clear())
                     self.last_gps=None; self.last_gps_ns=None; self.track=[]; self.block+=1
             elif event["event"] == "native_stream_bytes":
                 # Preserve binary buses in RRD as well as JSONL/MCAP. These are
@@ -339,12 +376,13 @@ class SurveyorVisualization:
                     if len(self.track) > 1:
                         self.stream.log(f"geo/track/{self.block}", rr.GeoLineStrings(lat_lon=[self.track], colors=[100,190,250]))
             elif self.last_gps is not None:
-                self.stream.log("geo/vehicle", rr.Clear(recursive=True))
+                self.stream.log("geo/vehicle", rr.Clear())
                 self.last_gps = None; self.last_gps_ns=None; self.track = []; self.block += 1
             self._time(time.time_ns())
             if route == self.last_route: return
             self.last_route = [dict(point) for point in route]
-            self.stream.log("geo/route", rr.Clear(recursive=True))
+            for path in ("geo/route/waypoints", "geo/route/path"):
+                self.stream.log(path, rr.Clear())
             if route:
                 points = [[point["lat"], point["lon"]] for point in route]
                 self.stream.log("geo/route/waypoints", rr.GeoPoints(lat_lon=points, colors=[255,215,65]))
@@ -352,7 +390,7 @@ class SurveyorVisualization:
 
     def camera(self, jpeg, stamp):
         with self.lock:
-            if self.closed or not self.recorder.recording: return
+            if self.closed or not (self.recorder._recording or self._processing_event): return
             self._time(stamp)
             self.stream.log("camera/image", rr.EncodedImage(contents=jpeg, media_type="image/jpeg"))
 
@@ -378,9 +416,10 @@ class SurveyorVisualization:
             if self.closed: return
             self.closed = True
             try:
-                self.stream.log("surveyor/catalog",rr.AnyValues(catalog_json=json.dumps(list(self.fields.values()))),static=True)
-                self.writer.finish(); self.mcap_file.close()
-                if not self.recorder.error: publish_file(partial_path(self.mcap_path), self.mcap_path)
+                if self.writer is not None:
+                    self.stream.disk.log("surveyor/catalog",rr.AnyValues(catalog_json=json.dumps(list(self.fields.values()))),static=True)
+                    self.writer.finish(); self.mcap_file.close()
+                    if not self.recorder.error: publish_file(partial_path(self.mcap_path), self.mcap_path)
             finally: self.stream.disconnect()
 
 

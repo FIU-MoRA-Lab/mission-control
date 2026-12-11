@@ -22,7 +22,7 @@ class SessionRecorder:
         if not formats or any(name not in WRITERS for name in formats):
             raise ValueError("Choose mcap, jsonl and/or rrd")
         self.output_path = (Path(output_path).with_suffix(".mcap") if output_path else
-                            session_path(session_label).with_suffix(".mcap") if auto_path else None)
+                            session_path(session_label, create_directory=False).with_suffix(".mcap") if auto_path else None)
         self.json_path = self.output_path.with_suffix(".jsonl") if self.output_path else None
         self.rrd_path = self.output_path.with_suffix(".rrd") if self.output_path else None
         self.writers = {name:WRITERS[name](self.output_path) for name in dict.fromkeys(formats)} if self.output_path else {}
@@ -33,13 +33,13 @@ class SessionRecorder:
         self.msg_count = 0
         self.errors = []
         self._observers = []
+        self._live_observers = []
         self._queue = queue.Queue(maxsize=8192)
         self._stop = threading.Event()
         self._lifecycle = threading.RLock()
         self._opened = False
         self._closed = False
-        # Session files may be prepared by the backend at launch, but no data
-        # is admitted until the operator explicitly starts recording.
+        # The app can start the live pipeline without opening recording files.
         self._recording = False
         self._last_flush = 0.0
         self._worker = threading.Thread(target=self._run, name="session-recorder", daemon=True)
@@ -48,23 +48,34 @@ class SessionRecorder:
         """Observer receives a Record after writes; never runs in the input/transport thread."""
         self._observers.append(observer)
 
-    def open(self):
+    def subscribe_live(self, observer):
+        """Receive traffic even while paused/saved; callbacks must only enqueue."""
+        self._live_observers.append(observer)
+
+    def _open_writers(self):
+        opened = []
+        try:
+            for writer in self.writers.values():
+                writer.open()
+                opened.append(writer)
+        except Exception:
+            for writer in opened: writer.close()
+            raise
+
+    def open(self, *, defer_files=False):
         with self._lifecycle:
             if self._closed: raise RuntimeError("Recorder already closed")
             if self._opened: return
-            opened = []
-            try:
-                for writer in self.writers.values():
-                    writer.open()
-                    opened.append(writer)
-            except Exception:
-                for writer in opened: writer.close()
-                raise
+            if not defer_files:
+                self._open_writers()
             self._opened = True
             self._last_flush = time.monotonic()
             self._worker.start()
 
     def write(self, record):
+        for observer in self._live_observers:
+            try: observer(record)
+            except Exception as exc: self.errors.append(f"live observer: {exc}")
         with self._lifecycle:
             if self._closed:
                 return record.payload
@@ -84,8 +95,10 @@ class SessionRecorder:
         with self._lifecycle:
             if self._closed:
                 raise RuntimeError("Recording has already been saved")
-            if enabled and not self._opened:
-                self.open()
+            if enabled:
+                self._open_writers()
+                if not self._opened:
+                    self.open(defer_files=True)
             self._recording = bool(enabled)
         if not enabled:
             self.flush()

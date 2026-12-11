@@ -58,17 +58,25 @@ class RrdLogger:
         self.stream = None
         self.started_ns = None
         self.closed = False
+        self._file_opened = False
         self.diagnostics = RecordDiagnostics()
 
-    def open(self):
+    def prepare(self):
+        """Allocate the live stream identity without creating a recording file."""
         import time
         if self.stream: return
         if self.closed: raise RuntimeError("Recorder already closed")
-        self.output_path.parent.mkdir(parents=True, exist_ok=True)
         self.started_ns = time.time_ns()
         self.stream = rr.RecordingStream("mission-control-live", batcher_config=rr.ChunkBatcherConfig(
             flush_tick=timedelta(seconds=1), flush_num_bytes=4 * 1024 * 1024))
+
+    def open(self):
+        if self.closed: raise RuntimeError("Recorder already closed")
+        if self._file_opened: return
+        self.prepare()
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
         self.stream.set_sinks(rr.FileSink(str(self.active_path), write_footer=True))
+        self._file_opened = True
 
     def write(self, record):
         if not self.stream: raise RuntimeError("RRD writer is not open")
@@ -101,4 +109,5 @@ class RrdLogger:
         if self.stream:
             self.flush()
             self.stream.disconnect()
-            publish_file(self.active_path, self.output_path)
+            if self._file_opened:
+                publish_file(self.active_path, self.output_path)

@@ -24,17 +24,17 @@ THRUSTER_FEEDBACK = [
     ("Battery current · cA (100 = 1 A)", [raw(message, "current_battery") for message in ("BATTERY_STATUS", "SYS_STATUS")]),
     ("Battery supply voltage · V", ["/telemetry/battery_v"]),
     ("Battery supply voltage · mV", [raw("SYS_STATUS", "voltage_battery"), *[raw("BATTERY_STATUS", f"voltages[{index}]") for index in range(10)], *[raw("BATTERY_STATUS", f"voltages_ext[{index}]") for index in range(4)]]),
-    ("Thruster commands · PWM µs", SERVO),
+    ("Motor output commands · µs", SERVO),
 ]
-THROTTLE = [f"{CONTROL_ROOT}/{stage}_throttle" for stage in ("requested", "sent", "received")] + [raw("RC_CHANNELS_OVERRIDE", "chan3_raw", True), raw("RC_CHANNELS_OVERRIDE", "chan3_raw"), raw("RC_CHANNELS", "chan3_raw"), *SERVO]
-STEERING = [f"{CONTROL_ROOT}/{stage}_steering" for stage in ("requested", "sent", "received")] + [raw("RC_CHANNELS_OVERRIDE", "chan1_raw", True), raw("RC_CHANNELS_OVERRIDE", "chan1_raw"), raw("RC_CHANNELS", "chan1_raw"), *SERVO]
+THROTTLE = [f"{CONTROL_ROOT}/{stage}_throttle" for stage in ("requested", "sent", "received")] + [raw("RC_CHANNELS_OVERRIDE", "chan3_raw", True), raw("RC_CHANNELS_OVERRIDE", "chan3_raw"), raw("RC_CHANNELS", "chan3_raw")]
+STEERING = [f"{CONTROL_ROOT}/{stage}_steering" for stage in ("requested", "sent", "received")] + [raw("RC_CHANNELS_OVERRIDE", "chan1_raw", True), raw("RC_CHANNELS_OVERRIDE", "chan1_raw"), raw("RC_CHANNELS", "chan1_raw")]
 STATE = [f"{STATE_ROOT}/{name}" for name in ("armed", "manual", "auto", "hold", "input_active", "joystick_connected", "leak_detected")]
 LOCAL = ["/diagnostics/local/" + name for name in ("armed", "manual", "auto", "hold", "connected", "mission_uploaded", "mission_started", "mission_uploading", "mission_starting", "simulation")]
 PRESETS = {
     "fields": ("Individual fields", []),
-    "controls": ("Control chain", [("Throttle + servos · PWM µs", THROTTLE), ("Steering + servos · PWM µs", STEERING)]),
-    "throttle": ("Throttle + servos", [("Throttle + servos · PWM µs", THROTTLE)]),
-    "steering": ("Steering + servos", [("Steering + servos · PWM µs", STEERING)]),
+    "controls": ("Control inputs & motor commands", [("Throttle input · µs (1500 neutral)", THROTTLE), ("Steering input · µs (1500 neutral)", STEERING), ("Motor output commands · µs", SERVO)]),
+    "throttle": ("Throttle input & motor commands", [("Throttle input · µs (1500 neutral)", THROTTLE), ("Motor output commands · µs", SERVO)]),
+    "steering": ("Steering input & motor commands", [("Steering input · µs (1500 neutral)", STEERING), ("Motor output commands · µs", SERVO)]),
     "thruster_feedback": ("Thruster feedback", THRUSTER_FEEDBACK),
     "states": ("Vehicle & mission state", [("Vehicle, input & leak state · 0/1", STATE), ("GCS mode, mission & link · 0/1", LOCAL), ("Current waypoint", ["/telemetry/current_wp", raw("MISSION_CURRENT", "seq")]), ("Vehicle status · MAV_STATE", [f"{STATE_ROOT}/system_status"]), ("Unhealthy enabled sensors · count", [f"{STATE_ROOT}/unhealthy_sensors"])]),
     "state_changes": ("State changes", []),

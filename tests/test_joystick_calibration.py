@@ -117,17 +117,19 @@ class CalibrationTests(unittest.TestCase):
         class Device:
             def open_path(self, path): pass
             def set_nonblocking(self, enabled): pass
+            def get_report_descriptor(self):
+                return bytes.fromhex('05010905a101150026ff007508950409300931093309348102c0')
             def close(self): pass
             def read(self, size, timeout_ms):
                 report = reports.pop(0)
                 if not reports:
                     reader.running = False
                 return report
-        hid = SimpleNamespace(enumerate=lambda: [{'vendor_id': 0x046d, 'path': b'test'}], device=Device)
+        hid = SimpleNamespace(enumerate=lambda: [{'usage_page': 1, 'usage': 5, 'vendor_id': 0x046d, 'path': b'test'}], device=Device)
         with patch('boats.bluerobotics.backend.input.joystick._HID_AVAILABLE', True), \
              patch('boats.bluerobotics.backend.input.joystick.hid', hid, create=True), \
              patch.object(reader.calibration, 'update', side_effect=calibrate):
-            reader.run()
+            reader._run_hid()
         self.assertEqual(reader.error, '')
         self.assertTrue(all(sample[:2] == (0, 0) for sample in shown))
         self.assertEqual(shown[-1][3], JoystickReader.decode_positions(raw))

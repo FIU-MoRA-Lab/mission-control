@@ -29,6 +29,27 @@ def verify_rrd(path):
 
 
 class SessionRecordingTests(unittest.TestCase):
+    def test_open_close_or_save_without_record_creates_no_recording_files(self):
+        for operation in (None, "pause", "save"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "MISSION_CONTROL_DATA_DIR": tmp,
+            }, clear=True):
+                controller = VehicleController()
+                backend = MissionBackend(controller, RasterTiles(ROOT/"assets/fiu-basemap", tmp),
+                                         None, demo=True, inputs=False)
+                viewer = Mock()
+                backend.telemetry.stream.viewer = viewer
+                backend.start()
+                try:
+                    self.assertEqual(backend.state()["recording_status"], "paused")
+                    controller.recorder.log_input({"left_x": 0.5})
+                    self.assertFalse(list((Path(tmp)/"logs").rglob("*")))
+                    if operation:
+                        backend.command("recording_control", {"operation": operation})
+                finally:
+                    backend.close()
+                self.assertFalse(list((Path(tmp)/"logs").rglob("*")))
+
     def test_viewer_disconnect_does_not_prevent_valid_rrd_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"session.rrd"
@@ -54,6 +75,7 @@ class SessionRecordingTests(unittest.TestCase):
             backend.start()
             logger = controller.recorder
             try:
+                backend.command("recording_control", {"operation": "record"})
                 encoder = mavutil.mavlink.MAVLink(None, srcSystem=3, srcComponent=1)
                 message = encoder.global_position_int_encode(1000, 257591000, -803716000, 2000, 0, 300, 400, 0, 9000)
                 message.pack(encoder)
@@ -78,7 +100,14 @@ class SessionRecordingTests(unittest.TestCase):
             verify_rrd(backend.live_recording)
 
     def test_sigterm_finalizes_all_session_files(self):
+        self._check_sigterm_session(record=True)
+
+    def test_sigterm_without_record_creates_only_diagnostics(self):
+        self._check_sigterm_session(record=False)
+
+    def _check_sigterm_session(self, *, record):
         import socket
+        from urllib.request import Request, urlopen
         with tempfile.TemporaryDirectory() as tmp:
             sink = rr.RecordingStream("signal-test-receiver")
             with socket.socket() as probe:
@@ -95,17 +124,27 @@ class SessionRecordingTests(unittest.TestCase):
                         selector.register(process.stdout, selectors.EVENT_READ)
                         self.assertTrue(selector.select(timeout=15), diagnostics.read_text())
                     ready = json.loads(process.stdout.readline())
+                    if record:
+                        request = Request(f"http://127.0.0.1:{ready['port']}/command",
+                                          data=json.dumps({"action": "recording_control", "operation": "record"}).encode(),
+                                          headers={"Authorization": f"Bearer {ready['token']}", "Content-Type": "application/json"})
+                        with urlopen(request, timeout=10) as response:
+                            self.assertEqual(json.load(response)["recording_status"], "recording")
                     process.send_signal(signal.SIGTERM)
                     process.wait(timeout=10)
                     self.assertEqual(process.returncode, 0, diagnostics.read_text())
-                    sessions = list((Path(tmp)/"logs").iterdir())
+                    diagnostic_log = Path(ready["diagnostic_log"])
+                    self.assertEqual(diagnostic_log.parent, Path(ready["data_directory"])/"diagnostics")
+                    self.assertTrue(diagnostic_log.name.endswith(".backend.log"))
+                    self.assertTrue(diagnostic_log.exists())
+                    self.assertNotIn("Traceback", diagnostics.read_text())
+                    sessions = list((Path(tmp)/"logs").glob("*"))
+                    if not record:
+                        self.assertEqual(sessions, [])
+                        return
                     self.assertEqual(len(sessions), 1)
                     paths = list(sessions[0].iterdir())
-                    diagnostic_log = Path(ready["diagnostic_log"])
-                    self.assertEqual(diagnostic_log.parent, sessions[0])
-                    self.assertTrue(diagnostic_log.name.endswith(".backend.log"))
-                    self.assertIn(diagnostic_log, paths)
-                    self.assertEqual({path.suffix for path in paths if path != diagnostic_log}, {".mcap", ".rrd", ".jsonl"})
+                    self.assertEqual({path.suffix for path in paths}, {".mcap", ".rrd", ".jsonl"})
                     with next(path for path in paths if path.suffix == ".mcap").open("rb") as handle:
                         messages = list(make_reader(handle, validate_crcs=True).iter_messages())
                         self.assertTrue(all(channel.topic == "/input/JOYSTICK" for _, channel, _ in messages))

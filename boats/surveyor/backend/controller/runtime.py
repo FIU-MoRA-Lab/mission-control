@@ -36,7 +36,7 @@ class ControllerRuntime:
                 return self
             if self.controller.recorder:
                 try:
-                    self.controller.recorder.open()
+                    self.controller.recorder.open(defer_files=True)
                 except Exception as exc:
                     self.controller.recorder.error = f"Surveyor recording failed: {type(exc).__name__}: {exc}"
             self._thread = threading.Thread(target=self._run, name="surveyor-telemetry", daemon=True)

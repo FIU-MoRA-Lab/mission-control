@@ -2,7 +2,8 @@
 use std::sync::{Mutex, OnceLock};
 pub use walkers::{Projector, lat_lon};
 type PlanningUi = Box<
-    dyn FnMut(&mut egui::Ui, Option<(&Projector, &egui::Response)>, bool, &mut bool) -> bool + Send,
+    dyn FnMut(&mut egui::Ui, Option<(&Projector<'_>, &egui::Response)>, bool, &mut bool) -> bool
+        + Send,
 >;
 static UI: OnceLock<Mutex<Option<PlanningUi>>> = OnceLock::new();
 pub fn install_planning_ui(callback: PlanningUi) {
@@ -11,7 +12,7 @@ pub fn install_planning_ui(callback: PlanningUi) {
 pub(crate) fn draw(
     ctx: &re_viewer_context::ViewerContext<'_>,
     ui: &mut egui::Ui,
-    map: Option<(&Projector, &egui::Response)>,
+    map: Option<(&Projector<'_>, &egui::Response)>,
     live: bool,
 ) -> bool {
     let mut follow_live = false;

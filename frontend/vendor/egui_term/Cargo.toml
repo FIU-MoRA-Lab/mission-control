@@ -2,12 +2,12 @@
 name = "egui_term"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.92"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/kemokempo/egui_term"
 
 [dependencies]
-egui = "=0.36.2"
+egui = "=0.38.0"
 alacritty_terminal = "0.26"
 anyhow = "1.0.100"
 open = "5.3.2"

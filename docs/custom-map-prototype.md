@@ -38,7 +38,7 @@ colors, persisted blueprint zoom, automatic fit-to-data, or map zoom settings
 in the selection panel. Large sensor histories may cost more CPU and memory.
 The map initially centers on FIU rather than following the geographic data span.
 Rerun's Rust extension interfaces are version-specific; this remains pinned to
-0.38.1 and will need checking during upgrades.
+0.45.0 and will need checking during upgrades.
 
 Compare these interactions in demo mode before adopting the prototype:
 

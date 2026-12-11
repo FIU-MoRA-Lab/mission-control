@@ -4,10 +4,14 @@ from boats.bluerobotics.backend.logger.rrd_logger import RrdLogger, log_record
 from boats.bluerobotics.visualization.diagnostics import RecordDiagnostics
 
 class ViewerStream:
-    def __init__(self, path, url=None, *, disk_writer=None):
+    def __init__(self, path, url=None, *, disk_writer=None, recording_enabled=lambda: True):
+        self.recording_enabled = recording_enabled
         self._owns_writer = not isinstance(disk_writer, RrdLogger)
         self.writer = RrdLogger(path) if self._owns_writer else disk_writer
-        self.writer.open()
+        if self.recording_enabled():
+            self.writer.open()
+        else:
+            self.writer.prepare()
         self.path = self.writer.output_path
         self.active_path = self.writer.active_path
         self.disk = self.writer.stream
@@ -28,13 +32,14 @@ class ViewerStream:
             self.viewer = None
 
     def record(self, record):
-        if self._owns_writer:
+        if self._owns_writer and self.recording_enabled():
             self.writer.write(record)
         if self.viewer:
             log_record(self.viewer, record, started_ns=self.writer.started_ns, diagnostics=self.diagnostics)
 
     def log(self, *args, **kwargs):
-        self.disk.log(*args, **kwargs)
+        if self.recording_enabled() and not self.writer.closed:
+            self.disk.log(*args, **kwargs)
         if self.viewer: self.viewer.log(*args, **kwargs)
 
     def set_time(self, *args, **kwargs):
@@ -46,7 +51,8 @@ class ViewerStream:
         if self.viewer: self.viewer.reset_time()
 
     def send_blueprint(self, *args, **kwargs):
-        self.disk.send_blueprint(*args, **kwargs)
+        if self.recording_enabled() and not self.writer.closed:
+            self.disk.send_blueprint(*args, **kwargs)
         if self.viewer: self.viewer.send_blueprint(*args, **kwargs)
 
     def flush(self, *, timeout_sec=2):

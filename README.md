@@ -22,7 +22,8 @@ session logs go to `logs/heron/`.
 
 Run project commands from the repository root. Requires Python 3.13+;
 uv installs the project's Python version when needed. The native app also
-requires Rust 1.96+ and Cargo (included with Rust).
+requires Rust 1.98+ and Cargo (included with Rust).
+The checked-in `rust-toolchain.toml` selects Rust 1.98.0 automatically with rustup.
 
 | Tool / step | Command (macOS / Linux shell) |
 | --- | --- |

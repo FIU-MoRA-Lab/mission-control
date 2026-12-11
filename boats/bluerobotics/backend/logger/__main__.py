@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--output', type=Path, help='Session file prefix; all formats share the same directory/stem')
     parser.add_argument('--formats', default='mcap,jsonl,rrd', help='Comma-separated subset of mcap,jsonl,rrd')
     parser.add_argument('--types', help='Optional comma-separated MAVLink message filter')
-    parser.add_argument('--joystick', action='store_true', help='Also record local Logitech joystick samples; never sends controls')
+    parser.add_argument('--joystick', action='store_true', help='Also record local Logitech or Xbox joystick samples; never sends controls')
     parser.add_argument('--duration', type=float, help='Stop after this many seconds, useful for bounded captures')
     args = parser.parse_args()
     if args.duration is not None and args.duration <= 0: parser.error('--duration must be positive')

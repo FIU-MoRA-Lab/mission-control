@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import os
+import queue
 import threading
 import time
 import rerun as rr
@@ -35,7 +36,8 @@ class MissionBackend(ControllerRuntime):
         mcap_path = controller.recorder.output_path
         self.live_recording = (Path(mcap_path).with_suffix(".rrd") if isinstance(mcap_path, (str, Path))
                                else recording_path("demo" if demo else "live"))
-        stream = ViewerStream(self.live_recording, url, disk_writer=controller.recorder.writers.get("rrd"))
+        stream = ViewerStream(self.live_recording, url, disk_writer=controller.recorder.writers.get("rrd"),
+                              recording_enabled=lambda: controller.recorder.recording)
         self.telemetry = RerunTelemetry(stream, self.basemap)
         self._telemetry_lock = threading.RLock()
         self._replay_lock = threading.Lock()
@@ -50,10 +52,16 @@ class MissionBackend(ControllerRuntime):
         self._recording = None
         self._recording_path = None
         self._telemetry_worker = threading.Thread(target=self._log_loop, name="rerun-telemetry", daemon=True)
-        controller.recorder.subscribe(self._observe_record)
+        self._live_records = queue.Queue(maxsize=8192)
+        controller.recorder.subscribe_live(self._enqueue_live_record)
+
+    def _enqueue_live_record(self, record):
+        # Transport/input callbacks never wait for plotting or disk I/O.
+        try: self._live_records.put_nowait(record)
+        except queue.Full: pass
 
     def _observe_record(self, record):
-        """Observe recorded traffic without wrapping controller methods or writers."""
+        """Project live traffic independently of durable recording."""
         with self._telemetry_lock:
             if self._telemetry_closed: return
             types = catalog_types(record.payload["data"])
@@ -64,7 +72,7 @@ class MissionBackend(ControllerRuntime):
     def start(self):
         self._started_at = time.monotonic()
         self._started_wall_at = time.time()
-        self.controller.recorder.open()
+        self.controller.recorder.open(defer_files=True)
         if self.demo:
             # Read joystick input locally without a vehicle transport or network setup.
             self.controller.lat, self.controller.lon = self.geometry._lake_outline[0]
@@ -107,11 +115,14 @@ class MissionBackend(ControllerRuntime):
     def _log_loop(self):
         while not self._stop.wait(.1):
             try:
+                for _ in range(8192):
+                    try: record = self._live_records.get_nowait()
+                    except queue.Empty: break
+                    self._observe_record(record)
                 # Recording needs controller values, not the UI schema/catalog.
                 snapshot = super().state(refresh_ui=False)
                 with self._telemetry_lock:
-                    if self.controller.recorder.recording:
-                        self.telemetry.state(snapshot, time.monotonic()-self._started_at)
+                    self.telemetry.state(snapshot, time.monotonic()-self._started_at)
             except Exception as exc:
                 print(f"Rerun telemetry: {exc}", file=sys.stderr)
 
@@ -132,27 +143,31 @@ class MissionBackend(ControllerRuntime):
             if operation == "record":
                 if recorder._closed:
                     recorder = SessionRecorder(session_label="live")
+                    recorder.set_recording(True)
                     self.telemetry.stream.detach()
-                    stream = ViewerStream(recorder.rrd_path, self.rerun_url, disk_writer=recorder.writers["rrd"])
+                    stream = ViewerStream(recorder.rrd_path, self.rerun_url, disk_writer=recorder.writers["rrd"],
+                                          recording_enabled=lambda: recorder.recording)
                     with self._telemetry_lock:
                         self.telemetry = RerunTelemetry(stream, self.basemap)
                         self.telemetry.geometry(self.geometry.lake_geojson())
                         self.live_recording = Path(recorder.rrd_path)
                         self._started_at = time.monotonic()
                         self._started_wall_at = time.time()
-                        recorder.subscribe(self._observe_record)
+                        recorder.subscribe_live(self._enqueue_live_record)
                     recorder.open()
                     self.controller.transport.recorder = recorder
                     self.controller.transport.capture.recorder = recorder
                     recorder.set_recording(True)
                 else:
                     recorder.set_recording(True)
+                    # Re-emit metadata and unchanged state into the new disk segment.
+                    with self._telemetry_lock:
+                        self.telemetry = RerunTelemetry(self.telemetry.stream, self.basemap)
             elif operation == "pause":
                 recorder.set_recording(False)
             elif operation == "save":
                 recorder.set_recording(False)
                 recorder.close()
-                self.telemetry.stream.detach()
             else:
                 raise ValueError("Choose record, pause, or save")
             return {"recording_status": "saved" if recorder._closed else ("recording" if recorder.recording else "paused")}
