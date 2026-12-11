@@ -1,76 +1,57 @@
 # Mission Control
 
-Boat-specific code lives in [`boats/`](boats/README.md). Heron and SeaRobotics
-Surveyor use the same native map, camera, controls, recordings and plot workspace,
-with boat-specific commands and data catalogs.
-Heron and BlueBoat use the shared [Blue Robotics implementation](boats/bluerobotics/README.md)
-with independent settings in their respective boat folders. Each app instance owns one boat.
-
-```sh
-uv run mission-control --boat heron
-uv run mission-control --boat heron --demo
-uv run mission-control --boat surveyor
-uv run mission-control --boat blueboat
-uv run mission-control --boat blueboat --demo
-```
-
-The map renderer and basemap are shared. Blue Robotics owns the MAVLink controls,
-fields, layouts, SDK and experiments; Heron and BlueBoat each own only settings and docs. Existing recordings stay in place; new default
-session logs go to `logs/heron/`.
+A desktop app for viewing boat telemetry, planning routes, controlling boats,
+and reviewing recordings. Supports Heron, BlueBoat, and SeaRobotics Surveyor.
 
 ## Installation
 
-Run project commands from the repository root. Requires Python 3.13+;
-uv installs the project's Python version when needed. The native app also
-requires Rust 1.98+ and Cargo (included with Rust).
-The checked-in `rust-toolchain.toml` selects Rust 1.98.0 automatically with rustup.
+Start with a local copy of this repository and run the commands below from its
+root folder.
 
-| Tool / step | Command (macOS / Linux shell) |
-| --- | --- |
-| Install [uv](https://docs.astral.sh/uv/getting-started/installation/) | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
-| Install [Rust + Cargo](https://rust-lang.org/tools/install/) — app only | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| macOS build tools — app only | `xcode-select --install` |
-| Install Python dependencies — app and logger | `uv sync --locked` |
-| Build the native app (optional) | `cargo build --manifest-path frontend/Cargo.toml --release --locked` |
+Install these tools first:
 
-Restart your terminal after installing uv/Rust. On Windows, use the linked
-installers; Rust may also require Visual Studio C++ Build Tools.
-The first app build downloads and compiles Rerun dependencies and can take time.
-The launcher uses the release binary when present; otherwise it builds/runs
-through Cargo. Rebuild the release binary after changing Rust code.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) to manage Python and dependencies. It installs the project's Python version (3.13+) when needed.
+- [Rust and Cargo](https://rust-lang.org/tools/install/) to compile the desktop app. The repository selects Rust 1.98.0 automatically through rustup.
+- On macOS, install the build tools with `xcode-select --install`. On Windows, Rust may also require Visual Studio C++ Build Tools.
 
-This repository runs from a checkout; it does not yet ship a standalone installer.
+Restart your terminal after installing the tools, then install the project dependencies:
 
-See the [usage guide](docs/usage.md) for running the app and logger, and the
-[development guide](docs/development.md) for code organization and verification.
-
-Programmatic control, path execution, map waypoint access, and scoped recordings
-are documented in [the Python SDK guide](docs/sdk.md). The SDK uses the existing
-backend and UI; simulation is the default and live control is explicit.
-
-Run a folder of Python experiments sequentially with one automatically managed
-backend and separate logs per run:
-
-```bash
-uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --mode simulation
-uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --mode simulation --ui
+```sh
+uv sync --locked
 ```
 
-If Mission Control is already open, run experiments from another terminal using
-its existing backend and vehicle connection:
+## First build and run
 
-```bash
-uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --attach --mode simulation
-# For an app connected to the vehicle:
-uv run mission-control --boat heron run boats/bluerobotics/experiments/motion/ --attach --mode live
+Compile the desktop app:
+
+```sh
+cargo build --manifest-path frontend/Cargo.toml --release --locked
 ```
 
-The console command exits when the batch ends; the app stays open. Each case
-still gets separate recordings and results. See [the SDK guide](docs/sdk.md)
-for selecting cases and connecting to a specific running instance.
+The first build downloads and compiles dependencies, so it can take a while.
 
-Motion cases live in `boats/bluerobotics/experiments/motion/`. For independent timed left/right
-thruster tests, see [boats/bluerobotics/experiments/testing](boats/bluerobotics/experiments/testing/README.md).
+Try the app without connecting a boat:
 
-Each file exports `run(mc)` or an ordered `EXPERIMENTS` mapping. The existing UI is
-optional; the batch stops on failure and neutralizes controls between runs.
+```sh
+uv run mission-control --boat heron --demo
+```
+
+For a live connection, follow your boat's setup guide below, then launch it:
+
+```sh
+uv run mission-control --boat heron
+uv run mission-control --boat blueboat
+uv run mission-control --boat surveyor
+```
+
+Choose one command for the boat you want to use. The launcher builds the app if
+needed and rebuilds it after Rust source changes.
+
+## Boat documentation
+
+- [Heron](boats/heron/README.md)
+- [BlueBoat](boats/blueboat/README.md)
+- [SeaRobotics Surveyor](boats/surveyor/README.md)
+
+For more detail, see the [usage guide](docs/usage.md),
+[Python SDK guide](docs/sdk.md), or [development guide](docs/development.md).
