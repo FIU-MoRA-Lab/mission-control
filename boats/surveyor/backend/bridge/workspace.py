@@ -26,6 +26,7 @@ class SurveyorWorkspace(SurveyorBackend):
         super().__init__(controller, sensors=sensors)
         self.tiles = tiles
         self.geometry = LakeSafetyGeometry()
+        self.controller.mission_geometry = self.geometry
         self.visualization = self.recording
         self.visualization.tiles = tiles
         self.visualization.url = url
@@ -70,7 +71,7 @@ class SurveyorWorkspace(SurveyorBackend):
                         calibration=self.gamepad.calibration.snapshot() if self.gamepad else {})
 
     def start(self):
-        super().start()
+        super().start(defer_files=True)
         if self.gamepad: self.gamepad.start()
         self._thread_ui.start()
         self._thread_visual.start()
@@ -188,6 +189,8 @@ class SurveyorWorkspace(SurveyorBackend):
             vtg = next((message for kind, message in state["messages"].items()
                         if kind in {"GPVTG", "GNVTG"} and not message.get("stale")), {})
             mission = state.get("mission") or {}
+            active_route = (mission.get("route") if mission.get("status") in
+                            {"uploading", "starting", "running"} else None)
             status = (self._workspace_error or state["recording_error"] or state["error"] or
                       ("Surveyor connected" if state["connected"] else "Waiting for Surveyor · reconnecting"))
             catalog = self.visualization.catalog()
@@ -215,16 +218,14 @@ class SurveyorWorkspace(SurveyorBackend):
                 joystick=joystick, camera=camera,
                 health=dict(heartbeat_age=state["telemetry_age_s"], receive_errors=state["invalid_messages"], recording_error=state["recording_error"]),
                 logs=[status], vehicle_confirmed=dict(mode=values.get("control_mode")),
-                # Show routes submitted through either the native map or SDK.
-                # Keep the uploaded mission visible even when the map's local
-                # editable route has not been populated from the SDK request.
-                waypoints=(mission.get("route", {}).get("waypoints") and
+                # Show mission points while editing is locked, then return to the draft.
+                waypoints=(
                            [dict(lat=p["latitude"], lon=p["longitude"])
-                            for p in mission["route"]["waypoints"]] or list(self._waypoints)),
-                recovery_point=(dict(lat=mission["route"]["recovery_point"]["latitude"],
-                                     lon=mission["route"]["recovery_point"]["longitude"])
-                                if mission.get("route") else self._recovery),
-                mission_throttle_pct=mission.get("route", {}).get("throttle_pct", self._throttle),
+                            for p in active_route["waypoints"]] if active_route else list(self._waypoints)),
+                recovery_point=(dict(lat=active_route["recovery_point"]["latitude"],
+                                     lon=active_route["recovery_point"]["longitude"])
+                                if active_route else self._recovery),
+                mission_throttle_pct=active_route["throttle_pct"] if active_route else self._throttle,
                 started=mission.get("status") in {"starting","running"}, starting=mission.get("status")=="starting",
                 uploading=mission.get("status")=="uploading", close_available=len(self._waypoints)>2,
                 clear_available=bool(self._waypoints), padding_enabled=False,
@@ -232,7 +233,9 @@ class SurveyorWorkspace(SurveyorBackend):
                 session_directory=str(Path(self.controller.recorder.output_path).parent),
                 live_recording=str(self.visualization.stream.path), live_recording_id=self.visualization.stream.disk.get_recording_id(),
                 recording_active=str(self.visualization.stream.active_path),
-                recording_status="saved" if self.controller.recorder._closed else ("recording" if self.controller.recorder.recording else "paused"),
+                recording_status="saved" if self.controller.recorder._closed or self.controller.recorder._files_saved else ("recording" if self.controller.recorder.recording else "paused"),
+                fleet_archive=dict(enabled=self.controller.recorder.fleet_archive is not None,
+                                   error=self.visualization.fleet_error or self.controller.recorder.error or ""),
                 field_catalog=catalog, chart_presets=chart_presets(catalog))
             owner=state.get("control")
             execution=None
@@ -253,23 +256,33 @@ class SurveyorWorkspace(SurveyorBackend):
             operation=data.get("operation")
             recorder=self.controller.recorder
             if operation=="record":
-                if recorder._closed:
+                if recorder._closed or recorder._files_saved:
                     from ..recording import SurveyorRecorder
-                    recorder=SurveyorRecorder()
+                    previous_recorder = recorder
+                    previous_visualization = self.visualization
+                    recorder=SurveyorRecorder(fleet_config=recorder.fleet_config_path,
+                        fleet_agent=recorder.fleet_archive.agent if recorder.fleet_archive else None,
+                        fleet_destinations=recorder.fleet_archive.destinations if recorder.fleet_archive else None)
                     recorder.open()
                     visualization=SurveyorVisualization(recorder,self.tiles,self.visualization.url)
                     visualization.geometry(self.geometry.lake_geojson())
                     self.controller.recorder=recorder
                     if self.sensors: self.sensors.recorder=recorder
                     self.recording=self.visualization=visualization
+                    previous_recorder.close()
+                    previous_visualization.close()
                 recorder.set_recording(True)
             elif operation=="pause": recorder.set_recording(False)
             elif operation=="save":
                 recorder.set_recording(False)
-                self.visualization.close()
-                recorder.close()
+                if recorder.fleet_archive:
+                    recorder.save_files()
+                    self.visualization.save_files()
+                else:
+                    self.visualization.close()
+                    recorder.close()
             else: raise ValueError("Choose record, pause, or save")
-            return {"recording_status":"saved" if recorder._closed else ("recording" if recorder.recording else "paused")}
+            return {"recording_status":"saved" if recorder._closed or recorder._files_saved else ("recording" if recorder.recording else "paused")}
         if action == "ui_power":
             with self._lock:
                 self._workspace_error = None
@@ -332,10 +345,18 @@ class SurveyorWorkspace(SurveyorBackend):
                     if mode not in {"station_keep","waypoint","hypack","erp","compass_cal"}: raise ValueError("Unsupported Surveyor mode")
                     return self._ui_command(mode)
                 return self._ui_command({"ui_thruster":"thruster", "ui_heading":"heading", "ui_speed":"speed"}[action], data)
-        if action in {"add_waypoint","move_waypoint","remove_waypoint","clear","close_loop","mission_throttle","recovery_point","load","save","export_lake"}:
+        if action in {"route_get","route_set","add_waypoint","move_waypoint","remove_waypoint","clear","close_loop","mission_throttle","recovery_point","load","save","export_lake"}:
             with self._lock:
+                if action == "route_get":
+                    return {"waypoints": list(self._waypoints)}
                 self._editable()
-                if action in {"add_waypoint","move_waypoint","recovery_point"}:
+                if action == "route_set":
+                    points = data.get("waypoints")
+                    if not isinstance(points, list) or not 1 <= len(points) <= 256:
+                        raise ValueError("Choose 1–256 points")
+                    self._waypoints = [dict(lat=p.lat, lon=p.lon) for p in map(Waypoint.from_dict, points)]
+                    return {"waypoints": list(self._waypoints)}
+                elif action in {"add_waypoint","move_waypoint","recovery_point"}:
                     lat,lon=coordinates(data); point=dict(lat=lat,lon=lon)
                     if action=="add_waypoint":
                         if len(self._waypoints)>=256: raise ValueError("Maximum 256 waypoints")

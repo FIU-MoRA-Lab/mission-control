@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.98"
 name = "re_view_map"
-version = "0.45.0"
+version = "0.46.1"
 authors = ["rerun.io <opensource@rerun.io>"]
 build = false
 include = [
@@ -32,7 +32,6 @@ autotests = false
 autobenches = false
 description = "A view that shows a map."
 homepage = "https://rerun.io"
-readme = "README.md"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rerun-io/rerun"
 resolver = "2"
@@ -69,66 +68,66 @@ features = [
 version = "0.15.0"
 
 [dependencies.re_byte_size]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_data_ui]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_entity_db]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_log]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_log_types]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_math]
 version = "0.33.0"
 
 [dependencies.re_mirror]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_query]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_renderer]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_sdk_types]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_span]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_tracing]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_ui]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_view]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_viewer_context]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.re_viewport_blueprint]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [dependencies.walkers]
@@ -137,7 +136,7 @@ default-features = false
 package = "re_walkers"
 
 [dev-dependencies.re_test_context]
-version = "0.45.0"
+version = "0.46.1"
 default-features = false
 
 [target."cfg(rerun_workspace_hack)".dependencies.re_workspace_hack]

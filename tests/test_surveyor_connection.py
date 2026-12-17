@@ -69,9 +69,9 @@ class SurveyorTelemetryTests(unittest.TestCase):
                 decode_sentence(raw)
 
     def test_unknown_sentences_remain_available(self):
-        message = decode_sentence(sentence("PSEAB,28.3,,1.0"))
+        message = decode_sentence(sentence("PSEAZ,28.3,,1.0"))
         self.assertEqual(message.fields, ("28.3", "", "1.0"))
-        self.assertEqual(message.values, {})
+        self.assertEqual(message.values, {"field_01": "28.3", "field_02": None, "field_03": "1.0"})
 
 
 class SurveyorTransportTests(unittest.TestCase):

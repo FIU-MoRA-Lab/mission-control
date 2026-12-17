@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from mcap.writer import Writer
-from boats.bluerobotics.backend.bridge.runtime import MissionBackend
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.application.workspace import MissionWorkspace
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
 from boats.bluerobotics.backend.mavlink.telemetry_values import telemetry_fields
 from boats.bluerobotics.visualization.replay import export_mcap
 from boats.bluerobotics.visualization.schema import field_catalog, DEFAULT_FIELDS
@@ -39,7 +39,7 @@ def recording_fixture(path):
 
 class PlotShutdownTests(unittest.TestCase):
     def backend_stub(self):
-        backend = MissionBackend.__new__(MissionBackend)
+        backend = MissionWorkspace.__new__(MissionWorkspace)
         backend._telemetry_lock = threading.RLock()
         backend._replay_lock = threading.Lock()
         backend._sensor_fields = {"WATER": {"temperature", "conductivity"}}
@@ -51,13 +51,13 @@ class PlotShutdownTests(unittest.TestCase):
         backend._telemetry_worker = Mock()
         backend._telemetry_worker.is_alive.return_value = False
         backend.telemetry = Mock()
-        backend.camera = Mock()
+        backend.sensors = Mock()
         return backend
 
     def test_disconnect_during_close_releases_stream_and_close_is_idempotent(self):
         backend = self.backend_stub()
         backend.telemetry.stream.flush.side_effect = RuntimeError("gRPC connection severed: viewer closed")
-        with patch.object(ControllerRuntime, "close"):
+        with patch.object(ApplicationRuntime, "close"):
             backend.close()
             backend.close()
         backend.telemetry.stream.disconnect.assert_called_once()
@@ -66,7 +66,7 @@ class PlotShutdownTests(unittest.TestCase):
     def test_other_flush_errors_are_reported_but_disconnect_still_runs(self):
         backend = self.backend_stub()
         backend.telemetry.stream.flush.side_effect = RuntimeError("file write failed")
-        with patch.object(ControllerRuntime, "close"), self.assertRaisesRegex(RuntimeError, "file write"):
+        with patch.object(ApplicationRuntime, "close"), self.assertRaisesRegex(RuntimeError, "file write"):
             backend.close()
         backend.telemetry.stream.disconnect.assert_called_once()
 
@@ -98,7 +98,7 @@ class PlotShutdownTests(unittest.TestCase):
             ],
         })
         self.assertIn("/vehicle/mode", next(item for item in second["chart_presets"] if item["id"] == "state_changes")["visible_fields"])
-        with patch("boats.bluerobotics.backend.bridge.runtime.rr.RecordingStream") as stream:
+        with patch("boats.bluerobotics.backend.application.workspace.rr.RecordingStream") as stream:
             for info, preset in [(second, "throttle"), (first, "throttle"), (second, "state_changes")]:
                 fields = next(item for item in info["chart_presets"] if item["id"] == preset)["visible_fields"]
                 backend.command("configure_plots", dict(source="replay", application_id=info["application_id"],

@@ -44,8 +44,8 @@ class SurveyorBackend:
     def png(self, *_):
         raise ValueError("Surveyor map tiles are not configured yet")
 
-    def start(self):
-        self.runtime.start()
+    def start(self, *, defer_files=False):
+        self.runtime.start(defer_files=defer_files)
         if self.sensors is not None:
             try:
                 self.sensors.start()
@@ -94,7 +94,7 @@ class SurveyorBackend:
                       "disconnected" if not state["connected"] else
                       "stop_latched" if state["stop_latched"] else
                       "status_stale" if not state["status_fresh"] else
-                      "control_authority_lost" if state.get("link_has_control") is False else None)
+                      "control_authority_lost" if state.get("link_has_control") is not True else None)
             if reason:
                 mission_active = self._revoke(reason)
                 if state["connected"] and (state["control_lease_remaining_s"] is not None or mission_active):
@@ -133,7 +133,7 @@ class SurveyorBackend:
             raise RuntimeError("Surveyor backend is read-only; restart with --allow-commands for control")
         if not state["connected"] or not state["status_fresh"]:
             raise RuntimeError("Fresh Surveyor control status is required")
-        if state.get("link_has_control") is False:
+        if state.get("link_has_control") is not True:
             raise RuntimeError("This Surveyor link is not the operator in control; use the primary command port (8001 on this boat) or hand over authority")
         if state["stop_latched"]:
             raise RuntimeError("Surveyor stop is latched; reset it explicitly")
@@ -162,7 +162,8 @@ class SurveyorBackend:
         from ..visualization import SurveyorVisualization
         identifier = uuid.uuid4().hex
         directory = log_directory() / "surveyor" / "batches" / identifier
-        recorder = SurveyorRecorder(directory / "events.jsonl")
+        recorder = SurveyorRecorder(directory / "events.jsonl",
+            fleet_config=False if getattr(self.controller.recorder, "fleet_archive", None) else None)
         visualization = None
         try:
             recorder.open()

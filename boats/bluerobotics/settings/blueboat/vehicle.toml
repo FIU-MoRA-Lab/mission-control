@@ -1,0 +1,9 @@
+# Settings only: both boats use boats.bluerobotics's MAVLink controller and API.
+display_name = "BlueBoat"
+gcs_ip = "192.168.2.1"
+gcs_netmask = "255.255.255.0"
+gcs_prefix = "24"
+vehicle_ip = "192.168.2.2"
+antenna_ground = "192.168.2.3"
+saved_adapter_mac = "00:e0:4c:68:00:29"
+mavlink_connection = "udpin:0.0.0.0:14550"

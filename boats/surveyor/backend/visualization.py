@@ -136,14 +136,18 @@ class SurveyorVisualization:
         self.track = []
         self.block = 0
         self.closed = False
+        self._fleet_feed = None
+        self.fleet_error = ""
+        fleet_config = getattr(recorder, 'fleet_config_path', None)
+        if isinstance(fleet_config, (str, Path)):
+            from backend.fleet.recording import ArchiveFeed
+            self._fleet_feed = ArchiveFeed(fleet_config)
         self._catalog_cache = tuple(dict(field) for field in self.fields.values())
         self._catalog_changed = False
         self._last_values = {}
         # A source-derived catalog is populated by actual received events.
         catalog=list(self.fields.values())
         self.stream.send_blueprint(blueprint(catalog=catalog, visible_fields=chart_presets(catalog)[1]["visible_fields"], preset="controls", presets=PRESETS))
-        from boats.bluerobotics.backend.camera import placeholder
-        self.stream.log("camera/image", rr.EncodedImage(contents=placeholder("Waiting for Surveyor camera"), media_type="image/jpeg"), static=True)
         recorder.subscribe_start(self.start_recording)
         recorder.subscribe(self.event)
 
@@ -217,7 +221,7 @@ class SurveyorVisualization:
         elif isinstance(value, (int, float)):
             self.stream.log(path, rr.Scalars(value))
         else:
-            self.stream.log(path, rr.AnyValues(value=str(value)))
+            self.stream.log(path, rr.AnyValues(value=pa.array([str(value)], type=pa.string())))
 
     def event(self, event):
         with self.lock:
@@ -347,9 +351,25 @@ class SurveyorVisualization:
                 self._catalog_cache=tuple(dict(field) for field in self.fields.values())
                 self._catalog_changed=False
 
+    def _fleet_record(self, record):
+        from boats.bluerobotics.visualization.diagnostics import catalog_types, chart_fields
+        from boats.bluerobotics.visualization.paths import field_path
+        self.stream.record(record)
+        values = {**chart_fields(record.payload['data']), **{key: record.payload['data'][key] for key in catalog_types(record.payload['data'])}}
+        for field, value in values.items():
+            path = field_path(record.topic, field)
+            self.fields[path] = descriptor(path, value, 'Fleet')
+        self._catalog_cache = tuple(dict(field) for field in self.fields.values())
+
     def snapshot(self, state, route):
         with self.lock:
             if self.closed: return
+            if self._fleet_feed:
+                try:
+                    self._fleet_feed.poll(self._fleet_record)
+                    self.fleet_error = ""
+                except Exception as exc:
+                    self.fleet_error = str(exc)
             self._time(time.time_ns())
             state = navigation_state(state)
             values = state.get("values", {})
@@ -411,16 +431,27 @@ class SurveyorVisualization:
                 finally: stream.disconnect()
             else: self.stream.send_blueprint(layout)
 
+    def save_files(self):
+        with self.lock:
+            if self.writer is not None:
+                self.stream.disk.log("surveyor/catalog",rr.AnyValues(catalog_json=json.dumps(list(self.fields.values()))),static=True)
+                self.writer.finish(); self.mcap_file.close()
+                if not self.recorder.error:
+                    publish_file(partial_path(self.mcap_path), self.mcap_path)
+                self.writer = self.mcap_file = None
+            self.stream.writer.close()
+
     def close(self):
         with self.lock:
             if self.closed: return
-            self.closed = True
             try:
-                if self.writer is not None:
-                    self.stream.disk.log("surveyor/catalog",rr.AnyValues(catalog_json=json.dumps(list(self.fields.values()))),static=True)
-                    self.writer.finish(); self.mcap_file.close()
-                    if not self.recorder.error: publish_file(partial_path(self.mcap_path), self.mcap_path)
-            finally: self.stream.disconnect()
+                self.save_files()
+            finally:
+                self.closed = True
+                if self._fleet_feed:
+                    self._fleet_feed.close()
+                    self._fleet_feed = None
+                self.stream.disconnect()
 
 
 def open_rrd(filename, *, destination, url=None):
@@ -454,7 +485,11 @@ def open_rrd(filename, *, destination, url=None):
                     meta=field.metadata or {}
                     if meta.get(b"rerun:component_type")==b"rerun.components.Scalar": dtype="number"
                     elif meta.get(b"rerun:archetype")==b"rerun.archetypes.StateChange": dtype="state"
-                    elif meta.get(b"rerun:component")==b"value" and pa.types.is_list(field.type) and pa.types.is_string(field.type.value_type): dtype="text"
+                    elif meta.get(b"rerun:component")==b"value" and pa.types.is_list(field.type):
+                        value_type = field.type.value_type
+                        if pa.types.is_boolean(value_type): dtype="bool"
+                        elif pa.types.is_integer(value_type) or pa.types.is_floating(value_type): dtype="number"
+                        elif pa.types.is_string(value_type): dtype="text"
                 if dtype:
                     value=0 if dtype=="number" else ""
                     catalog[path]=descriptor(path,value,"Recorded Surveyor fields") | {"data_type":dtype}

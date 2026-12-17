@@ -47,7 +47,6 @@ pub(crate) struct MissionControl {
     pub(crate) live_preset: String,
     pub(crate) replay_preset: String,
     pub(crate) layer_search: String,
-    pub(crate) camera_source: String,
     pub(crate) live_fields: std::collections::BTreeSet<String>,
     live_fields_initialized: bool,
     pub(crate) replay_fields: std::collections::BTreeSet<String>,
@@ -101,7 +100,6 @@ impl MissionControl {
             live_preset: "controls".into(),
             replay_preset: "fields".into(),
             layer_search: String::new(),
-            camera_source: String::new(),
             live_fields: Default::default(),
             live_fields_initialized: false,
             replay_fields: Default::default(),
@@ -259,12 +257,6 @@ impl eframe::App for MissionControl {
                 }
                 Event::State(value) => {
                     self.state_error = None;
-                    if self.camera_source.is_empty() {
-                        self.camera_source = value["camera"]["source"]
-                            .as_str()
-                            .unwrap_or("tcp://192.168.2.2:5601")
-                            .to_owned();
-                    }
                     if !self.live_fields_initialized {
                         if let Some(presets) = value["chart_presets"].as_array() {
                             self.live_fields = presets

@@ -4,9 +4,10 @@ from dataclasses import asdict
 import unittest
 from boats.bluerobotics.backend.batch import discover
 from boats.bluerobotics.paths import ROOT
-from boats.bluerobotics.backend.control.profile import InputProfile
-from boats.bluerobotics.backend.control.motion import Motion
-from boats.bluerobotics.backend.control.navigation import RouteFollower
+from boats.bluerobotics.backend.execution.input_profiles import InputProfile
+from boats.bluerobotics.backend.execution.maneuvers import Motion
+from boats.bluerobotics.backend.execution.route_follower import RouteFollower
+from boats.bluerobotics.backend.execution.path_command import PathCommand
 from boats.bluerobotics.backend.mapping.constraints import OperatingArea, xy
 from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
 from boats.bluerobotics.experiments.motion._common import HOME, END
@@ -39,7 +40,7 @@ class Client:
         self.commands.append(("go_to", {"destination":asdict(destination), **kwargs}))
     def turn_to(self, **kwargs): self.commands.append(("turn_to", kwargs))
     def run(self, name, plan):
-        self.plans.append(plan)
+        self.plans.append(PathCommand.from_dict(plan))
         self.events.append("run")
         return self
     def wait_until_finished(self): self.events.append("wait_until_finished")

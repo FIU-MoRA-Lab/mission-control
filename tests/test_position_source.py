@@ -3,14 +3,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from boats.bluerobotics.backend.mavlink.telemetry import VehicleTelemetry
 
 
 class PositionSourceTests(unittest.TestCase):
     def test_only_global_position_updates_coordinates_and_all_messages_are_logged(self):
         with patch("boats.bluerobotics.backend.mavlink.transport.SessionRecorder"):
-            controller = VehicleController()
+            controller = Vehicle()
         controller.connected = True
         messages = []
         positions = []
@@ -23,13 +23,15 @@ class PositionSourceTests(unittest.TestCase):
             positions.append((controller.lat, controller.lon))
             return message
 
-        controller.master = SimpleNamespace(recv_match=receive)
+        controller.master = SimpleNamespace(recv_match=receive, target_system=1)
         types = ["GPS_RAW_INT", "HOME_POSITION", "AHRS2", "GLOBAL_POSITION_INT",
                  "GPS_RAW_INT", "GPS2_RAW", "AHRS3", "HOME_POSITION",
                  "GLOBAL_POSITION_INT", "GPS_RAW_INT"]
         for index, kind in enumerate(types):
             message = Mock()
             message.get_type.return_value = kind
+            message.get_srcSystem.return_value = 1
+            message.get_srcComponent.return_value = 1
             message.lat = 0 if index == 8 else 257500000 + index
             message.lon = -803000000 - index
             message.lng = message.lon

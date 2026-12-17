@@ -29,6 +29,14 @@ class Waypoint:
     def to_dict(self):
         return dict(latitude=self.latitude, longitude=self.longitude)
 
+    @property
+    def lat(self):
+        return self.latitude
+
+    @property
+    def lon(self):
+        return self.longitude
+
     @classmethod
     def from_dict(cls, data):
         if not isinstance(data, dict):
@@ -220,6 +228,7 @@ class MissionSession:
         self.controller = controller
         self._clock = clock
         self.upload_interval = upload_interval
+        controller.waypoint_guard = self._validate_waypoint_start
         self._mission = None
         self._route = None
         self._frames = []
@@ -238,12 +247,39 @@ class MissionSession:
         self._mission.update(status=status, reason=reason, updated_ns=time.time_ns())
         self.controller._record("mission_transition", mission=deepcopy(self._mission))
 
+    def _validate_route(self, route, *, approach=False):
+        from boats.bluerobotics.backend.mapping.constraints import OperatingArea
+        from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
+        from boats.bluerobotics.backend.models import Waypoint as AreaPoint
+        geometry = getattr(self.controller, "mission_geometry", None) or LakeSafetyGeometry()
+        area = OperatingArea(geometry.lake_geojson())
+        convert = lambda point: AreaPoint(point.latitude, point.longitude)
+        start = None
+        if approach:
+            state = self.controller.snapshot()
+            if not state["gps_ready"]:
+                raise RuntimeError("Mission start requires a fresh GPS fix")
+            fixes = [message for kind, message in state["messages"].items()
+                     if kind in {"GPGGA", "GNGGA"} and not message["stale"]]
+            fix = max(fixes, key=lambda message: message["received_ns"])["values"]
+            start = AreaPoint(fix["latitude_deg"], fix["longitude_deg"])
+        area.validate_route([convert(point) for point in route.waypoints],
+                            start=start, recovery=convert(route.recovery_point))
+
+    def _validate_waypoint_start(self):
+        state = self.controller.snapshot()
+        if (self._mission is None or self._mission["status"] != "uploaded"
+                or self._mission["connection_generation"] != state["connection_generation"]):
+            raise RuntimeError("Upload a validated route before selecting waypoint mode")
+        self._validate_route(self._route, approach=True)
+
     def upload(self, route, owner):
         if self.active:
             raise RuntimeError("Cancel the current mission before replacing it")
         state = self.controller.snapshot()
         if state["control_lease_remaining_s"] is not None:
             raise RuntimeError("Request standby before uploading a route")
+        self._validate_route(route)
         self._route = route
         self._frames = upload_bodies(route)
         self._mission = dict(
@@ -273,6 +309,7 @@ class MissionSession:
         if not state["connected"] or state["connection_generation"] != self._mission["connection_generation"]:
             raise RuntimeError("Upload the route again after a reconnect")
         # GPS and status checks are enforced by the controller before the write.
+        self._validate_route(self._route, approach=True)
         result = self.controller.set_waypoint_mode()
         self._mission.update(owner=owner, arrival_radius_m=radius, timeout_s=timeout,
                              mode_timeout_s=mode_timeout, started_at=self._clock(),

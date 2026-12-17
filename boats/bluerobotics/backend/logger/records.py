@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from array import array
 import math
+import json
+import re
 import time
 
 @dataclass(frozen=True)
@@ -94,6 +96,35 @@ def input_record(data, *, timestamp_ns=None):
                "msg_type": "JOYSTICK", "sys_id": 0, "comp_id": 0,
                "direction": "input", "data": normalize(data)}
     return Record("/input/JOYSTICK", payload, stamp, stamp)
+
+
+def sensor_record(sensor_id, data, *, timestamp_ns=None, clock="unavailable",
+                  receive_timestamp_ns=None, metadata=None):
+    """Transport-independent sample; binary fields must be base64 JSON strings.
+
+    Use a new sensor ID for a changed schema. Source time is never inferred from
+    arrival time. Metadata (units, frame, schema version) accompanies every record.
+    """
+    if not isinstance(sensor_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", sensor_id):
+        raise ValueError("Sensor id must be 1–64 letters, digits, underscores or hyphens")
+    if not isinstance(data, dict) or not isinstance(metadata if metadata is not None else {}, dict):
+        raise ValueError("Sensor data and metadata must be objects")
+    if clock not in {"unavailable", "sensor_boot", "sensor_unix"}:
+        raise ValueError("Choose unavailable, sensor_boot or sensor_unix clock")
+    if (timestamp_ns is None) != (clock == "unavailable"):
+        raise ValueError("Source timestamp and source clock must be supplied together")
+    for stamp in (timestamp_ns, receive_timestamp_ns):
+        if stamp is not None and (type(stamp) is not int or not 0 <= stamp <= 2**63 - 1):
+            raise ValueError("Timestamps must be nonnegative int64 nanoseconds")
+    snapshot = json.loads(json.dumps(data, allow_nan=False))
+    description = json.dumps(metadata if metadata is not None else {}, allow_nan=False, sort_keys=True)
+    record = input_record({}, timestamp_ns=receive_timestamp_ns)
+    payload = {**record.payload, "msg_type": "SENSOR", "direction": "sensor", "data": snapshot,
+               "timestamp_ns": timestamp_ns, "timestamp": timestamp_ns / 1e9 if timestamp_ns is not None else None,
+               "timestamp_iso": iso(timestamp_ns) if clock == "sensor_unix" else None,
+               "timestamp_field": "timestamp_ns" if timestamp_ns is not None else None,
+               "clock": clock, "sensor_id": sensor_id, "sensor_metadata": description}
+    return Record(f"/sensors/{sensor_id}", payload, record.receive_timestamp_ns, timestamp_ns)
 
 
 def field_schema(value):

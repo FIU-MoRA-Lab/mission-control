@@ -18,7 +18,7 @@ from backend.paths import data_directory, partial_path, publish_file
 
 
 class SurveyorRecorder:
-    def __init__(self, path=None, *, queue_size=4096):
+    def __init__(self, path=None, *, queue_size=4096, fleet_config=None, fleet_agent=None, fleet_destinations=None):
         if queue_size <= 0:
             raise ValueError("queue_size must be positive")
         name = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
@@ -33,9 +33,16 @@ class SurveyorRecorder:
         self._thread = None
         self._file = None
         self._closed = False
+        self._files_saved = False
         self._recording = False
         self._subscribers = []
         self._start_subscribers = []
+        from backend.fleet.recording import RecorderArchive, resolve_config
+        self.fleet_config_path = resolve_config(fleet_config)
+        import os
+        fleet_agent = fleet_agent or os.environ.get("MISSION_CONTROL_AGENT_ID", "surveyor")
+        self.fleet_archive = (RecorderArchive(self.fleet_config_path, agent=fleet_agent, destinations=fleet_destinations)
+                              if self.fleet_config_path else None)
 
     def subscribe(self, callback):
         """Observe admitted events on the recorder worker, never the control path."""
@@ -58,13 +65,15 @@ class SurveyorRecorder:
         self._file = self.active_path.open("x", encoding="utf-8")
 
     def open(self, *, defer_files=False):
+        """Start recording and adapters, or defer them until explicit recording."""
         with self._lock:
             if self._closed:
                 raise RuntimeError("Surveyor recorder is closed")
             if self._thread is not None:
                 return
             if not defer_files:
-                self._open_file()
+                self.set_recording(True)
+                return
             self._thread = threading.Thread(target=self._run, name="surveyor-recorder", daemon=True)
             self._thread.start()
 
@@ -91,7 +100,9 @@ class SurveyorRecorder:
 
     def _record_local(self, event, **data):
         with self._lock:
-            if self._closed or not self._recording:
+            if self._closed or (not self._recording and not self.fleet_archive):
+                return False
+            if self._thread is None and not self._recording:
                 return False
             if self._thread is None or self.error:
                 self.error = self.error or "Surveyor recorder is not open"
@@ -102,7 +113,7 @@ class SurveyorRecorder:
                            monotonic_ns=time.monotonic_ns(), onboard_timestamp_ns=None,
                            data=deepcopy(data))
             try:
-                self._queue.put_nowait(json.dumps(payload, allow_nan=False) + "\n")
+                self._queue.put_nowait((json.dumps(payload, allow_nan=False) + "\n", self._recording))
             except (queue.Full, ValueError, TypeError) as exc:
                 self.error = f"Surveyor event recording failed: {type(exc).__name__}: {exc}"
                 return False
@@ -152,6 +163,8 @@ class SurveyorRecorder:
             if self._closed:
                 raise RuntimeError("Recording has already been saved")
             if enabled and not self._recording:
+                if self._files_saved:
+                    raise RuntimeError("Saved files are sealed; start a new session")
                 self._open_file()
                 self.open(defer_files=True)
                 self._recording = True
@@ -165,6 +178,16 @@ class SurveyorRecorder:
                 self._recording = bool(enabled)
         if not enabled:
             self.flush()
+
+    def send_message(self, destination, data, **options):
+        if not self.fleet_archive:
+            raise RuntimeError("Configure the DTN7 recorder archive first")
+        return self.fleet_archive.send_message(destination, data, **options)
+
+    def messages(self, **options):
+        if not self.fleet_archive:
+            raise RuntimeError("Configure the DTN7 recorder archive first")
+        return self.fleet_archive.messages(**options)
 
     def flush(self):
         if self._thread is not None and not self._closed:
@@ -182,13 +205,19 @@ class SurveyorRecorder:
                 try:
                     line = self._queue.get(timeout=0.1)
                 except queue.Empty:
-                    if self._file is not None:
-                        self._file.flush()
+                    with self._lock:
+                        if self._file is not None:
+                            self._file.flush()
                     continue
+                line, write_file = line
                 try:
-                    self._file.write(line)
-                    if self._subscribers:
-                        event = json.loads(line)
+                    event = json.loads(line)
+                    if self.fleet_archive:
+                        from backend.fleet.recording import surveyor_record
+                        self.fleet_archive.write(surveyor_record(event))
+                    if write_file:
+                        self._file.write(line)
+                    if write_file and self._subscribers:
                         for callback in self._subscribers:
                             callback(event)
                 finally:
@@ -197,6 +226,17 @@ class SurveyorRecorder:
                 self._file.flush()
         except Exception as exc:
             self.error = f"Surveyor event recording failed: {exc}"
+
+    def save_files(self):
+        """Close the manual JSONL file without stopping continuous communication."""
+        self.set_recording(False)
+        with self._lock:
+            if self._file is not None:
+                self._file.close()
+                self._file = None
+                if not self.error:
+                    publish_file(self.active_path, self.output_path)
+            self._files_saved = True
 
     def close(self):
         with self._lock:
@@ -216,3 +256,5 @@ class SurveyorRecorder:
                     publish_file(self.active_path, self.output_path)
             except OSError as exc:
                 self.error = f"Surveyor recording finalization failed: {exc}"
+        if self.fleet_archive:
+            self.fleet_archive.close()

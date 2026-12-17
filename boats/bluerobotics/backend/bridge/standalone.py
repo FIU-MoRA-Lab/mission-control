@@ -8,12 +8,13 @@ import sys
 import threading
 from pathlib import Path
 from boats.bluerobotics.paths import ROOT, ASSETS
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.profile import current_profile
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from backend.mapping.tiles import RasterTiles
 from boats.bluerobotics.backend.mavlink.network import ensure_gcs_ip, mavlink_connection_string
 from backend.bridge.http_server import make_server
-from boats.bluerobotics.backend.sdk.discovery import publish_endpoint
+from boats.bluerobotics.backend.bridge.discovery import publish_endpoint
 
 def confirm_terminal_quit(armed):
     if not armed:
@@ -34,18 +35,25 @@ def main():
     parser.add_argument("--fiu-root", type=Path, default=ASSETS / "fiu-basemap")
     parser.add_argument("--no-ip-setup", action="store_true")
     parser.add_argument("--managed", action="store_true", help="Exit when parent closes stdin")
+    parser.add_argument('--fleet-config', type=Path)
+    parser.add_argument('--no-fleet', action='store_true')
+    parser.add_argument('--agent')
     args = parser.parse_args()
+    from backend.fleet.recording import configure_app
+    configure_app(args.agent or current_profile().name, config=args.fleet_config, disabled=args.no_fleet)
+    if args.agent:
+        os.environ['MISSION_CONTROL_AGENT_ID'] = args.agent
     protocol_stdout = sys.stdout
     sys.stdout = sys.stderr
     if not args.no_ip_setup:
         ensure_gcs_ip()
-    controller = VehicleController(args.connection)
+    controller = Vehicle(args.connection)
     if args.mission_file:
         if not controller.load_waypoints_file(args.mission_file):
             raise ValueError("Could not load initial mission")
     token = secrets.token_urlsafe(32)
     cache = Path(os.environ.get("MISSION_CONTROL_CACHE_DIR", Path.home() / ".cache" / "mission-control"))
-    backend = ControllerRuntime(controller, RasterTiles(args.fiu_root, cache))
+    backend = ApplicationRuntime(controller, RasterTiles(args.fiu_root, cache))
     server = make_server(backend, token)
     def shutdown(*_):
         threading.Thread(target=server.shutdown, daemon=True).start()

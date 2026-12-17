@@ -41,7 +41,10 @@ pub(crate) struct TelemetryReceiver {
 }
 
 pub(crate) fn telemetry_receiver() -> Result<TelemetryReceiver, Box<dyn std::error::Error>> {
-    let listener = re_grpc_server::ServerListener::bind("127.0.0.1:0".parse()?)?;
+    let listener = re_grpc_server::ServerListener::bind(
+        "127.0.0.1:0".parse()?,
+        re_grpc_server::IfPortInUse::Fail,
+    )?;
     let address = listener.local_addr();
     let (messages, server) = re_grpc_server::spawn_with_recv(
         listener,

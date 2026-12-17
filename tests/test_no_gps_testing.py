@@ -1,28 +1,30 @@
 """Exercise the explicit GPS bypass with a mocked vehicle, never real motors."""
+from control_fixtures import input_parameters
 import unittest
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from boats.bluerobotics.backend.batch import live_blockers, discover
 from boats.bluerobotics.paths import ROOT
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
-from boats.bluerobotics.backend.control.adapter import Adapter, PARAMETERS
-from boats.bluerobotics.backend.control.planning import Waypoint
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
+from boats.bluerobotics.backend.vehicle.actuation import LiveActuator
+from boats.bluerobotics.backend.models import Waypoint
 
 
 class NoGpsTests(unittest.TestCase):
     def setUp(self):
         with patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'):
-            self.c = VehicleController()
+            self.c = Vehicle()
+            self.c._control_parameters = input_parameters()
         c = self.c
         c.connected = c._confirmed_armed = True
         c.mode_str = c._confirmed_mode = 'MANUAL'
         c._last_vehicle_heartbeat = time.monotonic()
         c.master = SimpleNamespace(target_system=1,target_component=1)
-        self.runtime = ControllerRuntime(c,SimpleNamespace(last_error=None),inputs=False)
+        self.runtime = ApplicationRuntime(c,SimpleNamespace(last_error=None),inputs=False)
         self.runtime.testing_without_gps = True
-        self.service = self.runtime.programmatic
+        self.service = self.runtime.execution
         self.send = patch.object(c.transport,'send').start()
 
     def tearDown(self):
@@ -51,7 +53,7 @@ class NoGpsTests(unittest.TestCase):
     def test_navigation_and_long_profiles_are_rejected(self):
         for operation in ('navigate','follow','execute'):
             with self.assertRaisesRegex(ValueError,'disabled'):
-                self.service.command(operation,{})
+                self.runtime.commands.command(operation,{})
         with self.assertRaisesRegex(ValueError,'disabled'): self.runtime.command('start',{})
         info = self.service.acquire({'mode':'live','kind':'thrusters'})
         with self.assertRaisesRegex(ValueError,'60 seconds'):

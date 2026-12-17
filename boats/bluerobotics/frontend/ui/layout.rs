@@ -53,7 +53,16 @@ impl MissionControl {
                 if status != "saved" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new((re_ui::icons::DOWNLOAD, "Pause & Save"))).clicked() {
                     self.command("recording_control", json!({"operation":"save"}));
                 }
-                ui.label(match status.as_str() { "recording" => "Recording", "saved" => "Saved", _ => "Paused" });
+                ui.label(match status.as_str() { "recording" => "Files: recording", "saved" => "Files: saved", _ => "Files: paused" });
+                if self.state["fleet_archive"]["enabled"].as_bool().unwrap_or(false) {
+                    let error = self.state["fleet_archive"]["error"].as_str().unwrap_or("");
+                    if error.is_empty() {
+                        ui.small("Communication history: on")
+                            .on_hover_text("Continues while file recording is paused or saved.");
+                    } else {
+                        ui.colored_label(RED, "Communication history: error").on_hover_text(error);
+                    }
+                }
             });
             ui.add(egui::Separator::default().spacing(2.0));
             self.telemetry_strip(ui);
@@ -92,8 +101,6 @@ impl MissionControl {
             .min_size(320.0)
             .show(ui, |ui| {
                 self.vehicle_controls(ui);
-                ui.separator();
-                self.camera_controls(ui);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.tab, 0, "Vehicle");

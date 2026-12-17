@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from boats.bluerobotics.backend.input.calibration import StickCalibration
 from boats.bluerobotics.backend.input.joystick import JoystickReader
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
 
 
 class CalibrationTests(unittest.TestCase):
@@ -84,25 +84,25 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(calibration.centers, [0] * 4)
 
     def test_command_pauses_controls_and_requires_explicit_reenable(self):
-        backend = ControllerRuntime(Mock(emergency_stopped=False), Mock(), inputs=False)
+        backend = ApplicationRuntime(Mock(emergency_stopped=False, thruster_limits=Mock(busy=False)), Mock(), inputs=False)
         backend.gamepad = JoystickReader(queue.Queue())
-        backend.controller.mode_str = 'MANUAL'
+        backend.vehicle.mode_str = 'MANUAL'
         backend._publish_live_joystick(0, 0, 'GAMEPAD')
-        backend._manual_active = True
-        backend.session.manual.set_axes(700, -300, 'GAMEPAD')
+        backend.manual.active = True
+        backend.manual.set_axes(700, -300, 'GAMEPAD')
         backend.command('calibrate_joystick', {})
-        self.assertEqual((backend.session.manual.throttle, backend.session.manual.yaw), (0, 0))
-        self.assertFalse(backend._manual_active)
+        self.assertEqual((backend.manual.throttle, backend.manual.yaw), (0, 0))
+        self.assertFalse(backend.manual.active)
         for action, data in [('manual', {}), ('manual_active', {'active': True})]:
             with self.assertRaisesRegex(ValueError, 'calibration to finish'):
                 backend.command(action, data)
         self.settle(backend.gamepad.calibration, self.positions())
-        self.assertFalse(backend._manual_active)
+        self.assertFalse(backend.manual.active)
         backend.command('manual_active', {'active': True})
-        self.assertTrue(backend._manual_active)
+        self.assertTrue(backend.manual.active)
 
     def test_command_requires_connected_reader(self):
-        backend = ControllerRuntime(Mock(emergency_stopped=False), Mock(), inputs=False)
+        backend = ApplicationRuntime(Mock(emergency_stopped=False), Mock(), inputs=False)
         with self.assertRaisesRegex(ValueError, 'Connect a joystick'):
             backend.command('calibrate_joystick', {})
 

@@ -95,21 +95,21 @@ class SurveyorControllerTests(unittest.TestCase):
         self.assertEqual(self.transport.sent[-1], "PSEAC,L,0,0,0,")
         self.assertTrue(self.controller.snapshot()["stop_latched"])
 
-    def test_thruster_enable_requires_standby_and_zeroes_targets(self):
+    def test_thruster_enable_enters_standby_and_zeroes_targets(self):
         self.controller.set_thruster_mode(30, 10)
-        with self.assertRaisesRegex(RuntimeError, "standby"):
-            self.controller.set_power("thrusters", True)
-        self.controller.set_standby_mode()
         self.controller.set_power("thrusters", True)
+        self.assertEqual(self.transport.sent[-2], "PSEAC,L,0,0,0,")
         self.assertEqual(self.transport.sent[-1], "PSEAC,L,0,0,0,THR_ON")
         self.assertIsNone(self.controller.snapshot()["control_lease_remaining_s"])
 
-    def test_thruster_disable_survives_stale_status_and_latches_stop(self):
+    def test_thruster_disable_survives_stale_status_without_latching_stop(self):
         self.now += 4
         self.controller.set_power("thrusters", False)
         self.assertEqual(self.transport.sent, ["PSEAC,L,0,0,0,THR_OFF"])
-        self.assertTrue(self.controller.snapshot()["stop_latched"])
+        self.assertFalse(self.controller.snapshot()["stop_latched"])
         self.controller.accept_sentence(STATUS)
+        self.controller.set_power("thrusters", True)
+        self.controller.stop()
         with self.assertRaisesRegex(RuntimeError, "latched"):
             self.controller.set_power("thrusters", True)
 
@@ -205,6 +205,7 @@ class SurveyorControllerTests(unittest.TestCase):
         self.assertEqual(self.transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,L,0,0,0,"])
         with self.assertRaises(RuntimeError):
             self.controller.set_thruster_mode(10, 0)
+        self.controller.accept_sentence(STATUS)
         self.controller.reset_stop()
         self.assertEqual(len(self.transport.sent), 2)
         self.controller.set_thruster_mode(5, 0)
@@ -228,13 +229,13 @@ class SurveyorControllerTests(unittest.TestCase):
             self.controller.renew_control()
         self.assertTrue(self.controller.snapshot()["stop_latched"])
 
-    def test_disconnect_clears_state_and_does_not_replay_commands(self):
+    def test_disconnect_clears_state_and_replays_only_standby(self):
         self.controller.set_thruster_mode(10, 0)
         self.controller.disconnect("lost link")
         self.assertEqual(self.controller.snapshot()["values"], {})
         self.controller.connect()
         self.controller.accept_sentence(STATUS)
-        self.assertEqual(len(self.transport.sent), 1)
+        self.assertEqual(self.transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,L,0,0,0,"])
         self.assertTrue(self.controller.snapshot()["stop_latched"])
 
     def test_failed_write_is_uncertain_and_never_retried(self):
@@ -268,7 +269,7 @@ class SurveyorControllerTests(unittest.TestCase):
         controller.set_thruster_mode(10, 0)
         controller.close()
         controller.close()
-        self.assertEqual(transport.sent, ["PSEAC,T,0,10,0,", "PSEAC,L,0,0,0,"])
+        self.assertEqual(transport.sent, ["PSEAC,T,0,10,0,"] + ["PSEAC,T,0,0,0,"] * 5 + ["PSEAC,L,0,0,0,"])
 
     def test_recording_failure_does_not_block_motion_or_renewal(self):
         self.controller.recorder = Mock(error="disk full")
@@ -330,7 +331,7 @@ class SurveyorWireCommandTests(unittest.TestCase):
             self.assertIsNone(transport._socket)
 
     def test_values_are_rejected_rather_than_clipped_or_truncated(self):
-        for thrust, difference in ((71, 0), (0, -71), (True, 0), (2.5, 0), (float("nan"), 0)):
+        for thrust, difference in ((101, 0), (0, -101), (True, 0), (2.5, 0), (float("nan"), 0)):
             with self.subTest(thrust=thrust), self.assertRaises(ValueError):
                 thruster_body(thrust, difference)
         for thrust, degrees in ((-1, 90), (20, 361), (20, float("inf"))):
@@ -415,7 +416,7 @@ class SurveyorRuntimeTests(unittest.TestCase):
                     peer.sendall(packet[:9])
                     peer.sendall(packet[9:])
                     buffer = b""
-                    while len(captured) < 2:
+                    while len(captured) < 7:
                         chunk = peer.recv(1024)
                         if not chunk:
                             break
@@ -439,7 +440,7 @@ class SurveyorRuntimeTests(unittest.TestCase):
             server.join(timeout=3)
             self.assertFalse(server.is_alive())
             self.assertEqual(failures, [])
-            self.assertEqual(captured, [frame("PSEAC,T,0,10,-5,"), frame("PSEAC,L,0,0,0,")])
+            self.assertEqual(captured, [frame("PSEAC,T,0,10,-5,")] + [frame("PSEAC,T,0,0,0,")] * 5 + [frame("PSEAC,L,0,0,0,")])
             self.assertIsNone(controller.recorder.error)
 
 
@@ -447,7 +448,7 @@ class SurveyorRecordingTests(unittest.TestCase):
     def test_paused_recording_and_queue_failure_do_not_block_control(self):
         with tempfile.TemporaryDirectory() as tmp:
             recorder = SurveyorRecorder(Path(tmp) / "events.jsonl")
-            recorder.open()
+            recorder.open(defer_files=True)
             transport = ScriptedTransport()
             controller = SurveyorController(transport=transport, recorder=recorder, allow_commands=True)
             self.addCleanup(recorder.close)
@@ -503,7 +504,7 @@ class SurveyorRecordingTests(unittest.TestCase):
             self.assertIsNone(telemetry["onboard_timestamp_ns"])
             requests = [row for row in events if row["event"] == "command_requested"]
             sent = [row for row in events if row["event"] == "command_transmitted"]
-            self.assertEqual(len(sent), 2)  # Motion and shutdown standby.
+            self.assertEqual(len(sent), 7)  # Motion, repeated neutral, and shutdown standby.
             self.assertEqual([row["data"]["id"] for row in requests], [row["data"]["id"] for row in sent])
             self.assertEqual(requests[0]["data"]["outcome"], "requested")
             self.assertEqual(sent[0]["data"]["outcome"], "transmitted")

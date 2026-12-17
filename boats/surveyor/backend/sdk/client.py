@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from backend.bridge.validation import number
 from .discovery import endpoint_path
 from ..control_timing import DEFAULT_CONTROL_RATE_HZ, control_period
 from ..navigation import navigation_state
@@ -183,6 +184,37 @@ class Control:
         """Request standby for this scope and retain ownership; no global latch."""
         return self.set_standby_mode()
 
+    def go_to(self, destination, *, speed_mps=None, recovery_point=None,
+              throttle_pct=None, arrival_radius_m=1, timeout_s=180):
+        """Upload and run a single-waypoint mission under this control scope."""
+        return self.follow_waypoints((destination,), speed_mps=speed_mps,
+                                     recovery_point=recovery_point, throttle_pct=throttle_pct,
+                                     arrival_radius_m=arrival_radius_m, timeout_s=timeout_s)
+
+    def follow_waypoints(self, waypoints, *, speed_mps=None, recovery_point=None,
+                         throttle_pct=None, arrival_radius_m=1, timeout_s=180):
+        """Upload and execute a native route, renewing control while waiting."""
+        from ..controller.missions import Route, Waypoint
+
+        if speed_mps is not None or recovery_point is None:
+            raise ValueError("Surveyor waypoint movement requires recovery_point and uses throttle_pct")
+        radius = number(arrival_radius_m, 0.5, 50)
+        timeout = number(timeout_s, 1, 86400)
+        route = Route(tuple(Waypoint(point.lat, point.lon) for point in waypoints),
+                      Waypoint(recovery_point.lat, recovery_point.lon),
+                      20 if throttle_pct is None else throttle_pct)
+        mission = self.upload_route(route)
+        mission.wait_until_uploaded()
+        try:
+            mission.start(arrival_radius_m=radius, timeout_s=timeout)
+        except BaseException as exc:
+            try:
+                mission.cancel()
+            except Exception as cleanup:
+                exc.add_note(f"Mission cancellation also failed: {cleanup}")
+            raise
+        return mission.wait_until_finished(timeout=timeout + 1)
+
     def set_thruster_mode(self, thrust, thrust_diff):
         return self._call("thruster", thrust=thrust, thrust_diff=thrust_diff)
 
@@ -209,7 +241,7 @@ class Control:
         return self._call("station_keep")
 
     def set_waypoint_mode(self):
-        """Activate the route already onboard; upload is a later mission API."""
+        """Activate the validated route already onboard."""
         return self._call("waypoint")
 
     def set_erp_mode(self):
@@ -253,6 +285,26 @@ class Control:
             error.add_note(f"Surveyor control release also failed: {cleanup}")
 
 
+class Routes:
+    """Read or edit the map draft on a Surveyor workspace backend."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def get(self):
+        from ..controller.missions import Waypoint
+
+        result = self.client._command("route_get")
+        return tuple(Waypoint.from_dict(point) for point in result["waypoints"])
+
+    def set(self, waypoints):
+        return self.client._command("route_set",
+                                    waypoints=[dict(lat=point.lat, lon=point.lon) for point in waypoints])
+
+    def move(self, index, point):
+        return self.client._command("move_waypoint", index=index, lat=point.lat, lon=point.lon)
+
+
 class MissionControl:
     @classmethod
     def connect(cls, endpoint_file=None):
@@ -278,6 +330,7 @@ class MissionControl:
             raise ValueError("A backend bearer token is required")
         self.url = url.rstrip("/")
         self.timeout = timeout
+        self.routes = Routes(self)
         self._controls = set()
         self._closed = False
         self.http = requests.Session()

@@ -6,21 +6,24 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from control_fixtures import input_parameters
 import unittest
 from dataclasses import asdict
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 from mcap.reader import make_reader
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from boats.bluerobotics.backend.logger.session_recorder import SessionRecorder
 from boats.bluerobotics.backend.mapping.constraints import OperatingArea, waypoint, xy
-from boats.bluerobotics.backend.control.planning import Waypoint, Plan, Leg, LinearThrottleRamp, ConstantThrottle
-from boats.bluerobotics.backend.control.adapter import Adapter, PARAMETERS
+from boats.bluerobotics.backend.models import Waypoint
+from boats.bluerobotics.backend.execution.path_command import PathCommand, PathSegment, ThrottleRange
+from boats.bluerobotics.backend.vehicle.actuation import LiveActuator
 from backend.bridge.http_server import make_server
+from backend.sdk import MissionControl as SharedMissionControl
 from boats.bluerobotics.backend.sdk import MissionControl
-from boats.bluerobotics.backend.sdk.discovery import publish_endpoint
+from boats.bluerobotics.backend.bridge.discovery import publish_endpoint
 
 ORIGIN = Waypoint(25.758,-80.374)
 
@@ -40,7 +43,7 @@ def lake(outline=None, fountains=()):
 class GeometryTests(unittest.TestCase):
     def test_entire_segment_excludes_fountain_even_with_valid_endpoints(self):
         area = OperatingArea(lake(fountains=[(0,0)]))
-        plan = Plan([Leg(point(-10,0),point(10,0),ConstantThrottle(.2))])
+        plan = PathCommand([PathSegment(point(-10,0),point(10,0),ThrottleRange(.2, .2))])
         self.assertFalse(area.validate(plan)["valid"])
         self.assertEqual(area.validate(plan)["issues"][0]["reason"],"fountain_exclusion")
 
@@ -63,12 +66,13 @@ class ControlTests(unittest.TestCase):
         self.env.start()
         self.source = SessionRecorder(Path(self.temp.name)/"session.mcap",formats=("mcap","jsonl"))
         self.source.open()
-        self.controller = VehicleController(recorder=self.source)
+        self.controller = Vehicle(recorder=self.source)
+        self.controller._control_parameters = input_parameters()
         self.controller.lat,self.controller.lon = ORIGIN.lat,ORIGIN.lon
         tiles = SimpleNamespace(last_error=None,close=lambda:None)
-        self.runtime = ControllerRuntime(self.controller,tiles,inputs=False)
-        self.runtime.geometry = SimpleNamespace(lake_geojson=lambda:lake(),safety_padding_m=2)
-        self.service = self.runtime.programmatic
+        geometry = SimpleNamespace(lake_geojson=lambda:lake(),safety_padding_m=2)
+        self.runtime = ApplicationRuntime(self.controller,tiles,inputs=False,geometry=geometry)
+        self.service = self.runtime.execution
 
     def tearDown(self):
         with self.runtime._commands:
@@ -146,10 +150,10 @@ class ControlTests(unittest.TestCase):
     def test_ownership_is_exclusive_and_ui_stop_revokes(self):
         info = self.acquire()
         with self.assertRaises(ValueError): self.acquire()
-        self.assertTrue(self.runtime.session.manual.suspended)
+        self.assertTrue(self.runtime.manual.suspended)
         self.runtime.command("stop",{})
         self.assertFalse(self.service.busy)
-        self.assertFalse(self.runtime.session.manual.suspended)
+        self.assertFalse(self.runtime.manual.suspended)
         with self.assertRaises(ValueError): self.service.require(info["id"])
 
     def test_kill_switch_blocks_reacquisition_until_explicit_reset(self):
@@ -172,7 +176,7 @@ class ControlTests(unittest.TestCase):
         while self.controller._stop_in_progress and time.monotonic() < deadline:
             time.sleep(.01)
         self.runtime.command("reset_stop", {})
-        self.assertFalse(self.runtime._manual_active)
+        self.assertFalse(self.runtime.manual.active)
         self.assertFalse(self.service.busy)
         self.acquire()
 
@@ -187,7 +191,7 @@ class ControlTests(unittest.TestCase):
         self.service.profile_started = time.monotonic() - 5
         self.assertAlmostEqual(self.service.state()["execution"]["fraction"], .5, places=2)
         self.service.release()
-        plan = Plan([Leg(ORIGIN, point(0,6), ConstantThrottle(.5))])
+        plan = PathCommand([PathSegment(ORIGIN, point(0,6), ThrottleRange(.5, .5))])
         info = self.acquire()
         self.service.follow({"id": info["id"], "plan": plan.to_dict()})
         self.service.owner["progress"] = .4
@@ -206,7 +210,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.service.adapter.speed,0)
 
     def test_plan_executes_without_client_and_publishes_its_own_files(self):
-        plan = Plan([Leg(ORIGIN,point(0,6),ConstantThrottle(.5))],arrival_radius_m=.5)
+        plan = PathCommand([PathSegment(ORIGIN,point(0,6),ThrottleRange(.5, .5))],arrival_radius_m=.5)
         info = self.service.execute({"name":"example","plan":plan.to_dict()})
         now = time.monotonic()
         for index in range(100):
@@ -227,10 +231,10 @@ class ControlTests(unittest.TestCase):
 
     def test_streaming_replacement_validates_before_installing_and_expires(self):
         info = self.acquire()
-        first = Plan([Leg(ORIGIN,point(0,10),ConstantThrottle(.2))])
+        first = PathCommand([PathSegment(ORIGIN,point(0,10),ThrottleRange(.2, .2))])
         self.service.follow({"id":info["id"],"plan":first.to_dict(),"valid_for_s":.5})
         follower = self.service.follower
-        outside = Plan([Leg(ORIGIN,point(80,0),ConstantThrottle(.2))])
+        outside = PathCommand([PathSegment(ORIGIN,point(80,0),ThrottleRange(.2, .2))])
         with self.assertRaises(ValueError):
             self.service.follow({"id":info["id"],"plan":outside.to_dict()})
         self.assertIs(self.service.follower,follower)
@@ -244,9 +248,9 @@ class ControlTests(unittest.TestCase):
         c.connected = c._confirmed_armed = True
         c.fix_type = 3
         c._confirmed_mode = c.mode_str = "MANUAL"
-        c._last_vehicle_heartbeat = c._last_position_at = c._last_heading_at = time.monotonic()
+        c._last_vehicle_heartbeat = c._last_position_at = c._last_heading_at = c._last_fix_at = time.monotonic()
         c.master = SimpleNamespace(target_system=1,target_component=1)
-        c._control_parameters = {}
+        c._control_parameters = input_parameters()
         with patch.object(c.transport,"send") as send:
             info = self.acquire(mode="live",kind="thrusters")
             send.reset_mock()
@@ -267,6 +271,7 @@ class ControlTests(unittest.TestCase):
 
     def test_scoped_logs_copy_raw_traffic_without_bleeding_across_runs(self):
         from pymavlink import mavutil
+        self.source.set_recording(False)
         message = mavutil.mavlink.MAVLink_heartbeat_message(2,3,0,0,3,3)
         self.source.log_message(message)
         self.source.flush()
@@ -277,11 +282,11 @@ class ControlTests(unittest.TestCase):
         with Path(info["recording"]).open("rb") as stream:
             messages = list(make_reader(stream).iter_messages())
         self.assertEqual(sum(channel.topic == "/mavlink/HEARTBEAT" for _,channel,_ in messages),1)
-        other = ControllerRuntime(self.controller,self.runtime.tiles,inputs=False)
-        self.assertEqual(other.programmatic.command("status",{"id":info["id"]})["status"],"completed")
+        other = ApplicationRuntime(self.controller,self.runtime.tiles,inputs=False)
+        self.assertEqual(other.commands.command("status",{"id":info["id"]})["status"],"completed")
 
     def test_approaching_fountain_padding_requests_neutral_before_next_command(self):
-        self.runtime.geometry = SimpleNamespace(lake_geojson=lambda:lake(fountains=[(0,0)]),safety_padding_m=2)
+        self.runtime.geometry = self.service.operating_area = SimpleNamespace(lake_geojson=lambda:lake(fountains=[(0,0)]),safety_padding_m=2)
         start = point(0,5)
         info = self.service.acquire({'start':{'lat':start.lat,'lon':start.lon}})
         self.service.set_target({'id':info['id'],'target':{'throttle':.2,'steering':0}})
@@ -293,7 +298,7 @@ class ControlTests(unittest.TestCase):
         self.assertIn('clearance',self.service.last['reason'])
 
     def test_invalid_plan_creates_no_run_and_does_not_acquire(self):
-        plan = Plan([Leg(ORIGIN,point(70,0),ConstantThrottle(.2))])
+        plan = PathCommand([PathSegment(ORIGIN,point(70,0),ThrottleRange(.2, .2))])
         with self.assertRaises(ValueError): self.service.execute({"plan":plan.to_dict()})
         self.assertFalse(self.service.busy)
         self.assertFalse((Path(self.temp.name)/"runs").exists())
@@ -305,9 +310,9 @@ class ControlTests(unittest.TestCase):
 
     def test_routes_survive_new_runtime_and_snapshot_is_independent(self):
         points = [{"lat":ORIGIN.lat,"lon":ORIGIN.lon},{"lat":point(0,8).lat,"lon":point(0,8).lon}]
-        self.service.command("route_save",{"name":"test","waypoints":points})
-        other = ControllerRuntime(self.controller,self.runtime.tiles,inputs=False)
-        restored = other.programmatic.command("route_get",{"name":"test"})
+        self.runtime.commands.command("route_save",{"name":"test","waypoints":points})
+        other = ApplicationRuntime(self.controller,self.runtime.tiles,inputs=False)
+        restored = other.commands.command("route_get",{"name":"test"})
         self.assertEqual(restored["waypoints"],points)
 
     def test_fractional_ramp_survives_initial_neutral_in_plot_snapshots(self):
@@ -358,7 +363,9 @@ class ControlTests(unittest.TestCase):
                 self.assertAlmostEqual(peak, expected_peak, delta=.02)
                 actual = Waypoint(service.last['lat'],service.last['lon'])
                 self.assertLessEqual(math.hypot(*xy(actual,END)),1.01)
-                service.finalizers[-1].join(5)
+                finalizer = service.finalizers[-1]
+                finalizer.join(30)
+                self.assertFalse(finalizer.is_alive(), "Recording did not finish before the next experiment")
         class Client:
             @contextmanager
             def armed_manual(inner): yield inner
@@ -367,7 +374,7 @@ class ControlTests(unittest.TestCase):
             def disarm(inner): pass
             def navigate(inner, destination, **kwargs): pass
             def run(inner, name, plan):
-                service.execute({'name':name, 'plan':plan.to_dict()})
+                service.execute({'name':name, 'plan':plan})
                 return Handle()
         for entry, expected_peak in zip(entries, (1, .25, .5, .75, 1)):
             service.last = None  # Explicit independent simulation fixture at HOME.
@@ -494,8 +501,14 @@ class ControlTests(unittest.TestCase):
         serving.start()
         self.runtime.worker.start()
         try:
-            mc = MissionControl(f"http://127.0.0.1:{server.server_port}", "test-token")
-            with mc:
+            endpoint = Path(self.temp.name) / "connection.json"
+            endpoint.write_text(json.dumps(dict(boat="heron", url=f"http://127.0.0.1:{server.server_port}",
+                                                token="test-token")))
+            with SharedMissionControl.connect(endpoint, boat="heron") as mc:
+                mc.routes.set([ORIGIN])
+                edited = Waypoint(25.758018, -80.374)
+                mc.routes.move(0, edited)
+                self.assertEqual(mc.routes.get(), (edited,))
                 with mc.record("movement") as run:
                     with mc.control(start=ORIGIN) as control:
                         result = control.move(speed_mps=.5, heading_deg=0, duration_s=.15)
@@ -504,6 +517,8 @@ class ControlTests(unittest.TestCase):
                         result = control.turn_to(heading_deg=0)
                         self.assertEqual(result["motion_status"], "completed")
                         result = control.go_to(ORIGIN)
+                        self.assertEqual(result["motion_status"], "completed")
+                        result = control.follow_waypoints([ORIGIN, point(0, 2)], timeout_s=20)
                         self.assertEqual(result["motion_status"], "completed")
                         control.stop()
                 self.assertEqual(run.status()["status"], "completed")
@@ -519,7 +534,7 @@ class ControlTests(unittest.TestCase):
         c.connected = c._confirmed_armed = True
         c.fix_type = 3
         c.mode_str = c._confirmed_mode = "MANUAL"
-        c._last_vehicle_heartbeat = c._last_position_at = c._last_heading_at = time.monotonic()
+        c._last_vehicle_heartbeat = c._last_position_at = c._last_heading_at = c._last_fix_at = time.monotonic()
         c.master = SimpleNamespace(target_system=1,target_component=1)
         def mode(value):
             c.mode_str = c._confirmed_mode = value
@@ -567,28 +582,29 @@ class ControlTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_live_scopes_never_request_parameters_even_after_cache_expiry(self):
+    def test_live_scopes_use_telemetry_calibration_without_blocking_parameter_reads(self):
         c = self.controller
         c.connected = c._confirmed_armed = True
         c._confirmed_mode = 'MANUAL'
         c._last_vehicle_heartbeat = time.monotonic()
         c.master = SimpleNamespace(target_system=1,target_component=1)
         self.runtime.testing_without_gps = True
-        c._control_parameters = {}
+        c._control_parameters = input_parameters()
         clock = [time.monotonic()]
         mc = MissionControl('http://127.0.0.1:1234','test-token',mode='live')
         with mc, patch('time.monotonic',side_effect=lambda:clock[0]), \
              patch.object(c,'check_vehicle_link',return_value=True), \
              patch.object(c.transport,'send') as send, \
              patch.object(mc,'state',side_effect=lambda:{'sdk':self.service.state()}), \
-             patch.object(mc,'_call',side_effect=lambda operation,**data:self.service.command(operation,data)):
+             patch.object(mc,'_call',side_effect=lambda operation,**data:self.runtime.commands.command(operation,data)):
             for elapsed in (0,61,122):
                 clock[0] += elapsed
+                c._control_parameters = input_parameters(clock[0])
                 with mc.control(kind='thrusters'):
                     pass
             self.assertTrue(send.call_args_list)
             self.assertTrue(all(call.args[0] == 'manual_control' for call in send.call_args_list))
-            self.assertEqual(c._control_parameters,{})
+            self.assertIn("PILOT_STEER_TYPE", c._control_parameters)
 
     def test_explicit_vehicle_actions_use_normal_arming_and_do_not_enable_joystick(self):
         c = self.controller
@@ -597,38 +613,63 @@ class ControlTests(unittest.TestCase):
         c.master = SimpleNamespace(target_system=1,target_component=1)
         c._confirmed_mode = 'MANUAL'
         with patch.object(c.transport,'send') as send, patch.object(c,'set_mode',return_value=True) as mode:
-            self.service.command('vehicle_action',{'command':'set_manual'})
+            self.runtime.commands.command('vehicle_action',{'command':'set_manual'})
             mode.assert_called_once_with('MANUAL')
-            self.assertFalse(self.runtime._manual_active)
-            self.service.command('vehicle_action',{'command':'arm'})
+            self.assertFalse(self.runtime.manual.active)
+            self.runtime.commands.command('vehicle_action',{'command':'arm'})
             arm = send.call_args.args
             self.assertEqual(arm[0],'command_long')
             self.assertEqual(arm[5:7],(1.0,0.0))  # Normal arm; no force-arm magic.
             self.assertFalse(c._confirmed_armed)  # Transmission is not confirmation.
             c.emergency_stopped = True
             with self.assertRaisesRegex(ValueError,'Kill switch'):
-                self.service.command('vehicle_action',{'command':'arm'})
-            self.service.command('vehicle_action',{'command':'disarm'})
+                self.runtime.commands.command('vehicle_action',{'command':'arm'})
+            self.runtime.commands.command('vehicle_action',{'command':'disarm'})
             self.assertEqual(send.call_args.args[5:7],(0.0,0.0))
 
-    def test_parameter_requests_preserve_unrequested_cached_values(self):
-        c = self.controller
-        c.connected = True
-        c.master = SimpleNamespace(target_system=1,target_component=1)
-        c._control_parameters = {'RC1_MIN':(1100,time.monotonic()),'RC3_MIN':(1100,time.monotonic())}
-        with patch.object(c.transport,'send') as send:
-            result = self.service.command('parameters',{'request':True,'names':['RC1_MIN']})
-        self.assertEqual(result,{'RC3_MIN':1100})
-        self.assertEqual(send.call_count,1)
-        self.assertEqual(send.call_args.args[-2],b'RC1_MIN')
 
 
 if __name__ == "__main__": unittest.main()
 
 
 class RecordingCloseRaceTests(unittest.TestCase):
+    def test_source_callbacks_do_not_wait_for_run_disk_finalization(self):
+        from boats.bluerobotics.backend.execution.recording import RunRecording
+        from boats.bluerobotics.backend.logger.records import input_record
+        with tempfile.TemporaryDirectory() as tmp:
+            source = SessionRecorder(Path(tmp)/'source.mcap', formats=('mcap',))
+            source.open(defer_files=True)
+            recording = RunRecording(Path(tmp)/'run', source)
+            entered, release, copied = threading.Event(), threading.Event(), threading.Event()
+            sample = input_record({'requested_throttle': 10})
+            original_close = recording.recorder.close
+
+            def close_disk():
+                entered.set()
+                release.wait(2)
+                original_close()
+
+            def copy_sample():
+                recording.copy(sample)
+                copied.set()
+
+            with patch.object(recording.recorder, 'close', side_effect=close_disk):
+                closer = threading.Thread(target=recording.close)
+                copier = threading.Thread(target=copy_sample)
+                try:
+                    closer.start()
+                    self.assertTrue(entered.wait(1))
+                    copier.start()
+                    self.assertTrue(copied.wait(.5), 'Finalizing disk writes blocked live traffic')
+                finally:
+                    release.set()
+                    closer.join(3)
+                    if copier.ident is not None:
+                        copier.join(3)
+                    source.close()
+
     def test_late_source_sample_after_close_does_not_write_closed_destination(self):
-        from boats.bluerobotics.backend.control.recording import RunRecording
+        from boats.bluerobotics.backend.execution.recording import RunRecording
         from boats.bluerobotics.backend.logger.records import input_record
         with tempfile.TemporaryDirectory() as tmp:
             source = SessionRecorder(Path(tmp)/'source.mcap',formats=('mcap',))

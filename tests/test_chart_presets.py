@@ -48,13 +48,25 @@ def lane_values(path, entity):
     return [value for _, value in sorted(samples, key=lambda item: item[0])]
 
 
+def blueprint_views(layout, class_identifier=None):
+    """Find leaf views without assuming a particular container arrangement."""
+    def walk(item):
+        if hasattr(item, "class_identifier"):
+            yield item
+        else:
+            for child in item.contents:
+                yield from walk(child)
+    return [view for view in walk(layout.root_container)
+            if class_identifier is None or view.class_identifier == class_identifier]
+
+
 class ChartPresetTests(unittest.TestCase):
     def test_default_charts_use_operator_labels_and_keep_original_paths(self):
         schema = field_catalog({"/mavlink/RC_CHANNELS": {"chan3_raw"},
                                 "/mavlink/SERVO_OUTPUT_RAW": {"servo1_raw"}}, telemetry=[])
         selected = [field["id"] for field in schema]
         layout = blueprint(catalog=schema, visible_fields=selected)
-        views = [view for row in layout.root_container.contents[1:-1] for view in row.contents]
+        views = blueprint_views(layout, "TimeSeries")
         self.assertEqual({str(view.name) for view in views},
                          {"Throttle input · µs", "Motor output 1 command · µs"})
         self.assertEqual({path for view in views for path in view.contents}, set(selected))
@@ -84,7 +96,7 @@ class ChartPresetTests(unittest.TestCase):
         selected = preset_fields(schema, "thruster_feedback")
         self.assertNotIn(raw("ESC_TELEMETRY_1_TO_4", "rpm[0]", True), selected)
         layout = blueprint(catalog=schema, visible_fields=selected, preset="thruster_feedback")
-        views = [view for row in layout.root_container.contents[1:-1] for view in row.contents]
+        views = blueprint_views(layout, "TimeSeries")
         groups = {str(view.name): view.contents for view in views}
         self.assertIn(raw("ESC_STATUS", "rpm[0]"), groups["Motor feedback · RPM"])
         self.assertIn(raw("ESC_TELEMETRY_1_TO_4", "rpm[0]"), groups["Motor feedback · RPM"])
@@ -97,16 +109,18 @@ class ChartPresetTests(unittest.TestCase):
         schema = field_catalog({"/mavlink/SERVO_OUTPUT_RAW": {"servo1_raw", "servo3_raw"}}, telemetry=[])
         selected = preset_fields(schema, "thruster_feedback")
         layout = blueprint(catalog=schema, visible_fields=selected, preset="thruster_feedback")
-        views = layout.root_container.contents[1].contents
+        views = blueprint_views(layout, "TimeSeries")
         self.assertEqual(len(views), 1)
         self.assertEqual(str(views[0].name), "Motor output commands · µs")
 
     def test_state_changes_preset_uses_native_categorical_view(self):
         layout = blueprint(catalog=[], visible_fields=[], preset="state_changes")
-        view = layout.root_container.contents[1]
-        self.assertEqual(view.class_identifier, "StateTimeline")
+        timelines = {str(view.name): view for view in blueprint_views(layout, "StateTimeline")}
+        self.assertEqual(set(timelines), {"State changes", "Activity & state changes"})
+        view = timelines["State changes"]
         self.assertIn("/state_changes/**", view.contents)
-        self.assertNotEqual(view.id, blueprint(catalog=[]).root_container.contents[-1].id)
+        activity, = blueprint_views(blueprint(catalog=[]), "StateTimeline")
+        self.assertNotEqual(view.id, activity.id)
 
     def test_state_change_lanes_use_labels_deduplicate_and_reset_unknown(self):
         stream = Mock()
@@ -201,16 +215,30 @@ class ChartPresetTests(unittest.TestCase):
                                 "/mavlink/SERVO_OUTPUT_RAW": {"servo1_raw", "servo3_raw"}}) + diagnostic_catalog()
         normal = blueprint(catalog=schema)
         grouped = blueprint(catalog=schema, visible_fields=preset_fields(schema, "controls"), preset="controls")
-        self.assertEqual(normal.root_container.contents[0].id, grouped.root_container.contents[0].id)
-        row = grouped.root_container.contents[1]
-        self.assertEqual(len(row.contents), 3)
-        throttle = row.contents[0]
+        normal_map, = [view for view in blueprint_views(normal) if view.class_identifier in {"Map", "FiuMap"}]
+        grouped_map, = [view for view in blueprint_views(grouped) if view.class_identifier in {"Map", "FiuMap"}]
+        self.assertEqual(normal_map.id, grouped_map.id)
+        charts = blueprint_views(grouped, "TimeSeries")
+        self.assertEqual(len(charts), 3)
+        throttle = charts[0]
         self.assertIn("/diagnostics/controls/requested_throttle", throttle.contents)
         self.assertIn("/commands/RC_CHANNELS_OVERRIDE/chan3_raw", throttle.contents)
         self.assertNotIn("/mavlink/SERVO_OUTPUT_RAW/servo1_raw", throttle.contents)
-        self.assertIn("/mavlink/SERVO_OUTPUT_RAW/servo1_raw", row.contents[2].contents)
+        self.assertIn("/mavlink/SERVO_OUTPUT_RAW/servo1_raw", charts[2].contents)
         self.assertNotIn("/telemetry/manual/throttle", throttle.contents)
         with self.assertRaises(ValueError): blueprint(preset="invalid")
+
+    def test_map_identity_survives_preset_and_empty_selection_transitions(self):
+        schema = field_catalog({"/mavlink/RC_CHANNELS": {"chan3_raw"}}, telemetry=[])
+        empty = blueprint(catalog=schema, visible_fields=[])
+        original, = [view for view in blueprint_views(empty) if view.class_identifier in {"Map", "FiuMap"}]
+        for preset in PRESETS:
+            with self.subTest(preset=preset):
+                layout = blueprint(catalog=schema, visible_fields=preset_fields(schema, preset), preset=preset)
+                current, = [view for view in blueprint_views(layout) if view.class_identifier in {"Map", "FiuMap"}]
+                self.assertEqual(current.id, original.id)
+                self.assertEqual(current.origin, original.origin)
+                self.assertEqual(current.contents, original.contents)
 
     def test_null_boolean_clears_chart_without_recording_false(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -230,12 +258,9 @@ class ChartPresetTests(unittest.TestCase):
 
     def test_boolean_fields_use_state_timeline_in_all_presets(self):
         schema = field_catalog({"/input/JOYSTICK": {"active"}}, telemetry=set(), types={("/input/JOYSTICK", "active"): "bool"})
-        def all_views(item):
-            if hasattr(item, "class_identifier"): return [item]
-            return [view for child in item.contents for view in all_views(child)]
         for preset in PRESETS:
             layout = blueprint(catalog=schema, visible_fields=["/input/JOYSTICK/active"], preset=preset)
-            views = all_views(layout.root_container)
+            views = blueprint_views(layout)
             selected = [view for view in views if "/input/JOYSTICK/active" in view.contents]
             self.assertTrue(selected, preset)
             self.assertTrue(all(view.class_identifier in {"StateTimeline", "Dataframe"} for view in selected), preset)
@@ -276,7 +301,8 @@ class ChartPresetTests(unittest.TestCase):
             selected = preset_fields(info["field_catalog"], "state_changes")
             self.assertIn("/vehicle/mode", selected)
             layout = blueprint(catalog=info["field_catalog"], visible_fields=selected, preset="state_changes")
-            self.assertIn("/vehicle/mode", layout.root_container.contents[1].contents)
+            states, = [view for view in blueprint_views(layout, "StateTimeline") if str(view.name) == "State changes"]
+            self.assertIn("/vehicle/mode", states.contents)
 
     def test_control_only_mcap_replay_has_diagnostics_text_and_boolean_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -332,7 +358,9 @@ class ChartPresetTests(unittest.TestCase):
         selected = preset_fields(schema, "throttle")
         self.assertIn("/sensors/RC_CHANNELS/chan3_raw", selected)
         grouped = blueprint(catalog=schema, visible_fields=selected, preset="throttle")
-        chart = grouped.root_container.contents[1].contents[0]
+        charts = blueprint_views(grouped, "TimeSeries")
+        self.assertEqual(len(charts), 2)
+        chart = charts[0]
         self.assertIn("/sensors/RC_CHANNELS/chan3_raw", chart.contents)
         self.assertNotIn("/sensors/SERVO_OUTPUT_RAW/servo1_raw", chart.contents)
-        self.assertIn("/sensors/SERVO_OUTPUT_RAW/servo1_raw", grouped.root_container.contents[1].contents[1].contents)
+        self.assertIn("/sensors/SERVO_OUTPUT_RAW/servo1_raw", charts[1].contents)

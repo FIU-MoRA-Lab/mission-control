@@ -1,4 +1,4 @@
-"""Verify recording isolation, input leases, offline projection, and RRD output."""
+"""Verify recording isolation, input leases, offline replay, and RRD output."""
 import json
 import os
 import subprocess
@@ -12,12 +12,11 @@ import unittest
 from unittest.mock import patch
 from mcap.writer import Writer
 
-from boats.bluerobotics.backend.bridge.runtime import MissionBackend
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.application.workspace import MissionWorkspace
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
 from backend.mapping.tiles import RasterTiles
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
-from backend.mapping.basemap import build_basemap, local_xy
 from boats.bluerobotics.visualization.replay import export_mcap
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,9 +47,9 @@ class RerunIntegrationTests(unittest.TestCase):
     def test_live_catalog_is_reused_and_invalidated_when_fields_arrive(self):
         from boats.bluerobotics.visualization.schema import field_catalog
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'MISSION_CONTROL_DATA_DIR': tmp}), patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'):
-            backend = MissionBackend(VehicleController(), RasterTiles(ROOT/'assets/fiu-basemap', tmp), None, demo=True)
+            backend = MissionWorkspace(Vehicle(), RasterTiles(ROOT/'assets/fiu-basemap', tmp), None, demo=True)
             backend.gamepad = None
-            with patch('boats.bluerobotics.backend.bridge.runtime.field_catalog', wraps=field_catalog) as build:
+            with patch('boats.bluerobotics.backend.application.workspace.field_catalog', wraps=field_catalog) as build:
                 first = backend.state(refresh_ui=False)['field_catalog']
                 self.assertIs(first, backend.state(refresh_ui=False)['field_catalog'])
                 self.assertEqual(build.call_count, 1)
@@ -64,9 +63,9 @@ class RerunIntegrationTests(unittest.TestCase):
 
     def test_observer_does_not_renew_manual_lease(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'MISSION_CONTROL_DATA_DIR': tmp}), patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'):
-            controller = VehicleController()
+            controller = Vehicle()
             tiles = RasterTiles(ROOT/'assets/fiu-basemap', tmp)
-            backend = ControllerRuntime(controller, tiles, inputs=False)
+            backend = ApplicationRuntime(controller, tiles, inputs=False)
             backend.command('manual', {})
             backend._accept_gamepad_sample(900, 0, 'GAMEPAD')
             expired = time.monotonic()-2
@@ -74,20 +73,16 @@ class RerunIntegrationTests(unittest.TestCase):
             backend.state(refresh_ui=False)
             self.assertEqual(backend._last_ui, expired)
             backend.expire_inputs()
-            self.assertFalse(backend._manual_active)
-            self.assertEqual(backend.session.manual.throttle,0)
+            self.assertFalse(backend.manual.active)
+            self.assertEqual(backend.manual.throttle,0)
             tiles.close()
 
-    def test_offline_basemap_and_recording_export(self):
+    def test_offline_recording_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             tiles=RasterTiles(ROOT/'assets/fiu-basemap', tmp)
             geometry=LakeSafetyGeometry()
             with patch('backend.mapping.tiles.requests.get', side_effect=AssertionError('Offline')):
-                basemap=build_basemap(tiles,geometry,Path(tmp)/'fiu.png')
-                for lat,lon in geometry._lake_outline:
-                    x,y=local_xy(lon,lat,basemap)
-                    self.assertTrue(0<=x<=basemap['width'])
-                    self.assertTrue(0<=y<=basemap['height'])
+                basemap=tiles.metadata()
                 output=Path(tmp)/'replay.rrd'
                 result=export_mcap(self.demo_recording,output,basemap,geometry.lake_geojson())
             self.assertTrue(result['synthetic'])
@@ -100,9 +95,9 @@ class RerunIntegrationTests(unittest.TestCase):
             tiles.close()
 
     def test_demo_starts_without_vehicle_socket_and_replay_pauses_input(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'MISSION_CONTROL_DATA_DIR': tmp}), patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'), patch('boats.bluerobotics.backend.controller.vehicle_control.VehicleController.start', side_effect=AssertionError('Live connection')):
-            controller=VehicleController()
-            backend=MissionBackend(controller,RasterTiles(ROOT/'assets/fiu-basemap',tmp),None,demo=True,cache=tmp)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'MISSION_CONTROL_DATA_DIR': tmp}), patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'), patch('boats.bluerobotics.backend.vehicle.vehicle.Vehicle.start', side_effect=AssertionError('Live connection')):
+            controller=Vehicle()
+            backend=MissionWorkspace(controller,RasterTiles(ROOT/'assets/fiu-basemap',tmp),None,demo=True,cache=tmp)
             backend.start()
             try:
                 self.assertFalse(controller.connected)
@@ -111,22 +106,22 @@ class RerunIntegrationTests(unittest.TestCase):
                 backend.command('manual',{})
                 with self.assertRaises(ValueError):
                     backend.command('manual_axes',{'throttle':1000,'yaw':300})
-                with patch('boats.bluerobotics.backend.bridge.runtime.export_mcap', wraps=export_mcap):
+                with patch('boats.bluerobotics.backend.application.workspace.export_mcap', wraps=export_mcap):
                     backend.command('load_mcap',{'path':str(self.demo_recording)})
                 dataset = backend._recording['datasets'][0]
                 field = dataset['fields'][0]
                 selection = {'topic':dataset['topic'], 'field':field['name'],
                              'minimum':field['min'], 'maximum':field['max'],
                              'radius':4, 'opacity':.5, 'track_visible':False}
-                with patch('boats.bluerobotics.backend.bridge.runtime.export_mcap', wraps=export_mcap) as export:
+                with patch('boats.bluerobotics.backend.application.workspace.export_mcap', wraps=export_mcap) as export:
                     filtered = backend.command('filter_readings',selection)
                     self.assertGreater(filtered['matched'],0)
                     self.assertFalse(export.call_args.kwargs['include_raw'])
                     self.assertFalse(export.call_args.kwargs['track_visible'])
                 with self.assertRaises(ValueError):
                     backend.command('filter_readings',dict(selection, minimum=field['max']+1))
-                self.assertFalse(backend._manual_active)
-                self.assertEqual(backend.session.manual.throttle,0)
+                self.assertFalse(backend.manual.active)
+                self.assertEqual(backend.manual.throttle,0)
                 with self.assertRaises(ValueError): backend.command('mode',{'mode':'INVALID'})
                 backend.command('mode',{'mode':'HOLD'})
                 self.assertEqual(controller.mode_str,'HOLD')
@@ -167,6 +162,7 @@ class RerunIntegrationTests(unittest.TestCase):
                     except Exception as exc:
                         self.fail(f"{exc}\n{diagnostics.read_text()}")
                 self.assertTrue(request('/state')['demo'])
+                request('/command', {'action': 'recording_control', 'operation': 'record'})
                 replay = request('/command', {'action':'load_mcap','path':str(self.demo_recording)})
                 self.assertEqual(replay['messageCount'], self.demo_message_count)
                 self.assertGreater(len(replay['datasets']),0)

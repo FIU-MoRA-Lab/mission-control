@@ -6,6 +6,7 @@ from boats.bluerobotics.backend.batch import discover
 from boats.bluerobotics.paths import ROOT
 from boats.bluerobotics.backend.sdk import MissionControl, Waypoint
 from boats.bluerobotics.backend.sdk.client import Control
+from boats.bluerobotics.experiments.testing._motor_test import run_motor_test
 
 
 class ThrusterSdkTests(unittest.TestCase):
@@ -68,22 +69,24 @@ class ThrusterSdkTests(unittest.TestCase):
     def test_example_preserves_right_only_bench_settings(self):
         entry, = discover([ROOT / "boats/bluerobotics/experiments/testing"])
         mc = MagicMock()
-        entry.function(mc)
-        mc.test_thruster.assert_has_calls([
-            call("right", throttle_pct=99, duration_s=30),
-            call("right", throttle_pct=99, duration_s=30),
-        ])
-        self.assertEqual(mc.test_thruster.call_count, 2)
+        with patch.dict(entry.function.__globals__, run_motor_test=MagicMock()) as namespace:
+            entry.function(mc)
+            namespace['run_motor_test'].assert_has_calls([
+                call(mc, "right", throttle_pct=99, duration_s=30),
+                call(mc, "right", throttle_pct=99, duration_s=30),
+            ])
+            self.assertEqual(namespace['run_motor_test'].call_count, 2)
         mc.run_thruster.assert_not_called()
         mc.armed_manual.assert_not_called()
 
     def test_sweep_failure_prevents_further_pulses(self):
         entry, = discover([ROOT / "boats/bluerobotics/experiments/testing"])
         mc = MagicMock()
-        mc.test_thruster.side_effect = RuntimeError("motor test stopped")
-        with self.assertRaisesRegex(RuntimeError, "motor test stopped"):
-            entry.function(mc)
-        mc.test_thruster.assert_called_once_with("right", throttle_pct=99, duration_s=30)
+        procedure = MagicMock(side_effect=RuntimeError("motor test stopped"))
+        with patch.dict(entry.function.__globals__, run_motor_test=procedure):
+            with self.assertRaisesRegex(RuntimeError, "motor test stopped"):
+                entry.function(mc)
+        procedure.assert_called_once_with(mc, "right", throttle_pct=99, duration_s=30)
 
     def test_native_test_selects_one_motor_and_disarms_on_failure(self):
         self.mc.default_mode = "live"
@@ -92,7 +95,7 @@ class ThrusterSdkTests(unittest.TestCase):
             self.control.pulse.side_effect = RuntimeError("test rejected")
             self.scope.__exit__.return_value = False
             with self.assertRaisesRegex(RuntimeError, "test rejected"):
-                self.mc.test_thruster("right", throttle_pct=99, duration_s=20)
+                run_motor_test(self.mc, "right", throttle_pct=99, duration_s=20)
             manual.assert_called_once_with()
             self.assertEqual(disarm.call_count, 2)
             self.acquire.assert_called_once_with(kind="motor_test")
@@ -103,7 +106,7 @@ class ThrusterSdkTests(unittest.TestCase):
             for inputs in ({}, {"throttle_pct": 0}, {"throttle_pct": 1.5},
                            {"duration_s": 31}, {"duration_s": 0}, {"side": "both"}):
                 with self.subTest(inputs=inputs), self.assertRaises(ValueError):
-                    self.mc.test_thruster(**{"side":"right", "throttle_pct":99, "duration_s":20, **inputs})
+                    run_motor_test(self.mc, **{"side":"right", "throttle_pct":99, "duration_s":20, **inputs})
             manual.assert_not_called()
 
 

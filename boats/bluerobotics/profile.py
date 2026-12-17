@@ -9,6 +9,8 @@ import tomllib
 
 from backend.paths import ROOT
 
+SETTINGS = ROOT / "boats" / "bluerobotics" / "settings"
+
 
 @dataclass(frozen=True)
 class VehicleProfile:
@@ -21,18 +23,17 @@ class VehicleProfile:
     antenna_ground: str
     saved_adapter_mac: str
     mavlink_connection: str
-    camera_source: str
 
     @property
     def config_directory(self):
-        return ROOT / 'boats' / self.name / 'settings'
+        return SETTINGS / self.name
 
 
 @lru_cache(maxsize=None)
 def load_profile(name):
     if name not in ('heron', 'blueboat'):
         raise ValueError(f'Unknown MAVLink vehicle profile: {name}')
-    path = ROOT / 'boats' / name / 'settings' / 'vehicle.toml'
+    path = SETTINGS / name / 'vehicle.toml'
     with path.open('rb') as source:
         return VehicleProfile(name=name, **tomllib.load(source))
 

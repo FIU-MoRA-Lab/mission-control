@@ -1,6 +1,4 @@
 //! Custom egui UI embedded beside the Rerun viewport.
-#[path = "../../boats/bluerobotics/frontend/ui/camera.rs"]
-mod camera;
 #[path = "../../boats/bluerobotics/frontend/ui/layout.rs"]
 mod layout;
 pub(crate) mod map_controls;

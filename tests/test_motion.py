@@ -3,12 +3,46 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from boats.bluerobotics.backend.control.motion import Motion
-from boats.bluerobotics.backend.control.planning import Waypoint
+from boats.bluerobotics.backend.execution.maneuvers import Motion, heading_steering
+from boats.bluerobotics.backend.models import Waypoint
 from boats.bluerobotics.backend.sdk.client import Control, MissionControl
 
 
 class MotionTests(unittest.TestCase):
+    def test_move_preserves_speed_while_correcting_heading(self):
+        reference = Motion("move", {"speed_mps":1, "duration_s":5}, 0)
+        straight_throttle = reference.step(1, .02, Waypoint(0, 0), 0, .2)[0]
+        for error in (0, 30, 60, 90, 120, 180):
+            with self.subTest(error=error):
+                motion = Motion("move", {"speed_mps":1, "duration_s":5,
+                                         "heading_deg":error}, 0)
+                throttle, steering, completed = motion.step(1, .02, Waypoint(0, 0), 0, .2)
+                self.assertEqual(motion.target_speed, 1)
+                self.assertEqual(throttle, straight_throttle)
+                self.assertFalse(completed)
+
+    def test_turn_rate_does_not_reduce_speed_as_heading_lags(self):
+        motion = Motion("move", {"speed_mps":1, "duration_s":10,
+                                 "turn_rate_deg_s":30}, 0)
+        for i in range(1, 6):
+            motion.step(i, 1, Waypoint(0, 0), 0, .2)
+            self.assertEqual(motion.target_speed, 1)
+
+    def test_go_to_only_reduces_speed_for_heading_not_distance(self):
+        position = Waypoint(0, 0)
+        data = {"destination":{"lat":.00002, "lon":0}, "speed_mps":2}
+        aligned = Motion("go_to", data, 0)
+        aligned.step(1, .02, position, 0, 0)
+        self.assertEqual(aligned.target_speed, 2)
+        facing_away = Motion("go_to", data, 180)
+        throttle, _, _ = facing_away.step(1, .02, position, 180, 0)
+        self.assertEqual(facing_away.target_speed, 0)
+        self.assertEqual(throttle, 0)
+
+    def test_heading_control_uses_full_normalized_range(self):
+        for error, expected in ((-120, -1), (-30, -.5), (0, 0), (30, .5), (120, 1)):
+            self.assertEqual(heading_steering(error), expected)
+
     def test_speed_output_responds_to_measured_speed(self):
         data = {"speed_mps":1, "duration_s":5}
         slow = Motion("move", data, 90)

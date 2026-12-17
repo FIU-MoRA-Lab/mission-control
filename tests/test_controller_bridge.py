@@ -16,10 +16,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from PIL import Image
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
 from backend.bridge.http_server import make_server
 from backend.mapping.tiles import RasterTiles
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -28,9 +28,9 @@ class ControllerBridgeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         with patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'):
-            self.controller = VehicleController()
+            self.controller = Vehicle()
         self.tiles = RasterTiles(REPO / 'assets/fiu-basemap', Path(self.temp.name) / 'cache')
-        self.backend = ControllerRuntime(self.controller, self.tiles, inputs=False)
+        self.backend = ApplicationRuntime(self.controller, self.tiles, inputs=False)
         self.server = make_server(self.backend, 'test-token')
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -75,8 +75,8 @@ class ControllerBridgeTests(unittest.TestCase):
         self.joystick(800, -300)
         self.assertTrue(self.request()['manual']['joystick_connected'])
         self.joystick(0, 0)
-        self.assertEqual(self.backend.session.manual.throttle, 0)
-        self.assertEqual(self.backend.session.manual.neutral_ticks, 5)
+        self.assertEqual(self.backend.manual.throttle, 0)
+        self.assertEqual(self.backend.manual.neutral_ticks, 5)
         self.joystick(800, -300)
         self.backend._accept_gamepad_sample(0, 0, 'NO JOYSTICK')
         state = self.request()['manual']
@@ -84,7 +84,7 @@ class ControllerBridgeTests(unittest.TestCase):
         self.assertFalse(state['active'])
         self.assertEqual((state['throttle'], state['yaw']), (0, 0))
         self.joystick(800, -300)
-        self.assertEqual(self.backend.session.manual.throttle, 0)
+        self.assertEqual(self.backend.manual.throttle, 0)
 
     def test_api_requires_token_and_does_not_accept_query_auth_for_commands(self):
         for path in ['/state', '/state?token=test-token', '/tiles/fiu/19/145093/223298.png']:
@@ -159,10 +159,10 @@ class ControllerBridgeTests(unittest.TestCase):
         self.joystick( throttle=1000, yaw=-250)
         self.assertEqual(self.request()['manual']['throttle'], 1000)
         self.backend.expire_inputs(time.monotonic() + 1)
-        self.assertEqual(self.backend.session.manual.throttle, 0)
-        self.assertFalse(self.backend._manual_active)
+        self.assertEqual(self.backend.manual.throttle, 0)
+        self.assertFalse(self.backend.manual.active)
         self.joystick( throttle=1000, yaw=0)
-        self.assertEqual(self.backend.session.manual.throttle, 0)
+        self.assertEqual(self.backend.manual.throttle, 0)
 
     def test_quit_preparation_keeps_connection_alive_and_can_be_cancelled(self):
         self.command('manual')
@@ -171,8 +171,8 @@ class ControllerBridgeTests(unittest.TestCase):
         self.assertEqual(self.request('/prepare-quit', {}), {'armed': True})
         self.assertTrue(self.controller.running)
         self.assertFalse(self.backend._closing)
-        self.assertEqual(self.backend.session.manual.throttle, 0)
-        self.assertFalse(self.backend._manual_active)
+        self.assertEqual(self.backend.manual.throttle, 0)
+        self.assertFalse(self.backend.manual.active)
         # Cancelling the native dialog does not close the bridge or controller.
         self.command('manual_active', active=True)
         self.joystick( throttle=200, yaw=0)
@@ -234,19 +234,19 @@ class ControllerBridgeTests(unittest.TestCase):
         now = time.monotonic()
         self.backend._last_ui = now + 0.5
         self.backend.expire_inputs(now + 0.5)
-        self.assertEqual(self.backend.session.manual.throttle, 0)
-        self.assertFalse(self.backend._manual_active)
+        self.assertEqual(self.backend.manual.throttle, 0)
+        self.assertFalse(self.backend.manual.active)
 
     def test_switching_away_from_manual_and_stop_clear_axes(self):
         self.command('manual')
         self.joystick( throttle=1000, yaw=1000)
         self.command('manual_active', active=False)
-        self.assertEqual(self.backend.session.manual.yaw, 0)
+        self.assertEqual(self.backend.manual.yaw, 0)
         self.command('manual')
         self.joystick( throttle=1000, yaw=0)
         self.command('stop')
-        self.assertFalse(self.backend._manual_active)
-        self.assertEqual(self.backend.session.manual.throttle, 0)
+        self.assertFalse(self.backend.manual.active)
+        self.assertEqual(self.backend.manual.throttle, 0)
 
     def test_lake_geometry_export_contains_closed_safety_polygons(self):
         self.command('padding', meters=3.5)

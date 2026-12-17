@@ -9,7 +9,7 @@ from rerun.chunk import RrdReader
 from boats.bluerobotics.backend.logger.records import input_record, mavlink_record, restore_nonfinite
 from boats.bluerobotics.backend.logger.rrd_logger import RrdLogger
 from boats.bluerobotics.backend.logger.jsonl_logger import JsonlLogger
-from boats.bluerobotics.backend.control.recording import control_record
+from boats.bluerobotics.backend.execution.recording import control_record
 from boats.bluerobotics.backend.logger.mcap_logger import McapLogger
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 from mcap.reader import make_reader

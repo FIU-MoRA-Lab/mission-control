@@ -1,7 +1,6 @@
 //! Opt-in FIU map using public Rerun view/query APIs and standard walkers.
 mod data;
-mod planning;
-mod tiles;
+use re_view_map::{fiu_source as tiles, planning};
 
 use re_viewer_context::*;
 use rerun::external::egui;
@@ -12,21 +11,13 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn configure_fiu(port: u16, token: String, lat: f64, lon: f64) {
-    tiles::configure_fiu(port, token.clone(), lat, lon);
     re_view_map::configure_fiu(port, token, lat, lon);
 }
 
-pub(crate) type PlanningUi = Box<
-    dyn FnMut(&mut egui::Ui, Option<(&Projector<'_>, &egui::Response)>, bool, &mut bool) -> bool
-        + Send,
->;
+pub(crate) use re_view_map::planning::PlanningUi;
 
 pub(crate) fn install_planning_ui(callback: PlanningUi) {
-    if enabled() {
-        planning::install_planning_ui(callback);
-    } else {
-        re_view_map::install_planning_ui(callback);
-    }
+    planning::install_planning_ui(callback);
 }
 
 #[derive(Default)]
@@ -110,7 +101,9 @@ impl ViewClass for FiuMap {
             ui.label("Waiting for offline FIU imagery…");
             return Ok(Default::default());
         };
-        let center = tiles::center().unwrap();
+        let Some(center) = tiles::center() else {
+            return Ok(Default::default());
+        };
         let tiles = state
             .tiles
             .get_or_insert_with(|| HttpTiles::new(source, ui.ctx().clone()));

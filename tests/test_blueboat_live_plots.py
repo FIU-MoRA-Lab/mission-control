@@ -11,8 +11,8 @@ from pymavlink import mavutil
 from rerun.chunk import RrdReader
 
 from backend.mapping.tiles import RasterTiles
-from boats.bluerobotics.backend.bridge.runtime import MissionBackend
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.application.workspace import MissionWorkspace
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,8 +23,8 @@ class BlueboatLivePlotTests(unittest.TestCase):
             "MISSION_CONTROL_DATA_DIR": tmp,
             "MISSION_CONTROL_VEHICLE_PROFILE": "blueboat",
         }):
-            controller = VehicleController()
-            backend = MissionBackend(controller, RasterTiles(ROOT / "assets/fiu-basemap", tmp),
+            controller = Vehicle()
+            backend = MissionWorkspace(controller, RasterTiles(ROOT / "assets/fiu-basemap", tmp),
                                      None, demo=True, inputs=False)
             viewer = Mock()
             speed_seen = threading.Event()

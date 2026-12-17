@@ -1,0 +1,13 @@
+{
+  "sensors": [
+    {
+      "id": "water",
+      "command": ["python3", "-u", "/absolute/path/to/water_sensor.py"],
+      "metadata": {
+        "schema": "water.v1",
+        "units": {"temperature": "degC", "depth": "m"},
+        "frame": "hull"
+      }
+    }
+  ]
+}

@@ -7,7 +7,7 @@ exclusive control lease and motion watchdog.
 import math
 import time
 
-from boats.bluerobotics.backend.control.planning import Waypoint as AreaWaypoint
+from boats.bluerobotics.backend.models import Waypoint as AreaWaypoint
 from boats.bluerobotics.backend.mapping.constraints import OperatingArea, projection, xy
 from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
 

@@ -29,7 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Mission Control · native ground station\n\nUsage: mission-control [--boat heron|blueboat|surveyor] [OPTIONS]\n\nShared: --recording PATH --fiu-root PATH\nHeron/BlueBoat: --demo --connection MAVLINK_URL --mission-file PATH\nSurveyor: --host HOST --port PORT --log PATH --no-sensors\n\nOne boat per app instance, with the same map, camera, vehicle controls and recordings workspace. Boat protocols and plot fields remain independent."
+                    "Mission Control · native ground station\n\nUsage: mission-control [--boat heron|blueboat|surveyor] [OPTIONS]\n\nShared: --recording PATH --fiu-root PATH\nHeron/BlueBoat: --demo --connection MAVLINK_URL --mission-file PATH\nSurveyor: --host HOST --port PORT --log PATH --no-sensors\n\nOne boat per app instance, with the same map, vehicle controls and recordings workspace. Boat protocols and plot fields remain independent."
                 );
                 return Ok(());
             }

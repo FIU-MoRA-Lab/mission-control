@@ -56,7 +56,7 @@ class OwnershipTests(unittest.TestCase):
         self.backend.command("power", dict(device="thrusters", enabled=False))
         self.assertEqual(self.transport.sent[-1], "PSEAC,L,0,0,0,THR_OFF")
         self.assertIsNone(self.backend.state()["control"])
-        self.assertTrue(self.backend.state()["stop_latched"])
+        self.assertFalse(self.backend.state()["stop_latched"])
         with self.assertRaises(RuntimeError):
             self.backend.command("power", dict(id=identifier, device="thrusters", enabled=True))
 
@@ -128,6 +128,9 @@ class OwnershipTests(unittest.TestCase):
         self.assertIsNone(self.backend.state()["control"])
         with self.assertRaises(RuntimeError):
             self.acquire()
+        with self.assertRaises(RuntimeError):
+            self.backend.command("reset_stop", {})
+        self.controller.accept_sentence(STATUS)
         self.backend.command("reset_stop", {})
         self.assertIsNone(self.backend.state()["control"])
         self.assertNotEqual(identifier, self.acquire())
@@ -229,7 +232,7 @@ class SurveyorHttpTests(unittest.TestCase):
             self.assertEqual(client.state()["boat"], "surveyor")
             with client.control() as control:
                 with self.assertRaises(SurveyorAPIError) as error:
-                    control.set_thruster_mode(99, 0)
+                    control.set_thruster_mode(101, 0)
                 self.assertEqual(error.exception.status, 400)
                 self.assertEqual(self.transport.sent, [])
                 result = control.set_thruster_mode(10, -5)
@@ -246,6 +249,12 @@ class SurveyorHttpTests(unittest.TestCase):
                 self.assertIsNone(first.state()["control"])
                 with self.assertRaises(SurveyorAPIError):
                     control.renew()
+            previous = self.controller.snapshot()["messages"]["PSEAD"]["received_ns"]
+            self.transport.inputs.put(STATUS)
+            deadline = time.monotonic() + 1
+            while self.controller.snapshot()["messages"]["PSEAD"]["received_ns"] == previous and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertNotEqual(self.controller.snapshot()["messages"]["PSEAD"]["received_ns"], previous)
             observer.reset_stop()
             with observer.control() as new:
                 new.set_thruster_mode(5, 0)
@@ -263,7 +272,7 @@ class SurveyorHttpTests(unittest.TestCase):
                 client.disable_thrusters()
                 state = client.state()
                 self.assertIsNone(state["control"])
-                self.assertTrue(state["stop_latched"])
+                self.assertFalse(state["stop_latched"])
         self.assertEqual(self.transport.sent, ["PSEAC,,,,,ADCP_ON", "PSEAC,,,,,SONAR_OFF",
                                              "PSEAC,L,0,0,0,THR_ON", "PSEAC,T,0,10,0,",
                                              "PSEAC,L,0,0,0,THR_OFF"])

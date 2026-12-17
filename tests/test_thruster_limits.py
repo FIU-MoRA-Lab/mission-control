@@ -9,14 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from pymavlink import mavutil
-from boats.bluerobotics.backend.controller.thruster_limits import ThrusterLimits, endpoints
+from boats.bluerobotics.backend.vehicle.thruster_limits import ThrusterLimits, endpoints
 
 
 class ThrusterLimitTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.path_patch = patch("boats.bluerobotics.backend.controller.thruster_limits.data_directory", return_value=Path(self.temp.name))
+        self.path_patch = patch("boats.bluerobotics.backend.vehicle.thruster_limits.data_directory", return_value=Path(self.temp.name))
         self.path_patch.start()
         self.addCleanup(self.path_patch.stop)
         self.vehicle = {"MOT_PWM_TYPE": 0}
@@ -121,7 +121,7 @@ class ThrusterLimitTests(unittest.TestCase):
         self.controller._control_parameters = {key: (value, 0) for key, value in self.vehicle.items()}
         self.controller.transport.send = lambda *args: None
         clock = iter([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
-        with patch("boats.bluerobotics.backend.controller.thruster_limits.time.monotonic", side_effect=lambda: next(clock)):
+        with patch("boats.bluerobotics.backend.vehicle.thruster_limits.time.monotonic", side_effect=lambda: next(clock)):
             with self.assertRaisesRegex(ValueError, "did not confirm"):
                 self.limits._exchange({"SERVO1_MAX": 1900})
 
@@ -141,11 +141,11 @@ class ThrusterLimitTests(unittest.TestCase):
                          {"SERVO1_MIN": 1270, "SERVO1_MAX": 1720})
 
     def test_runtime_routes_commands_and_blocks_driving_during_confirmation(self):
-        from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
-        from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+        from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
+        from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
         from boats.bluerobotics.backend.logger.session_recorder import SessionRecorder
-        controller = VehicleController(recorder=SessionRecorder(auto_path=False, formats=("mcap",)))
-        runtime = ControllerRuntime(controller, SimpleNamespace(last_error=""), inputs=False)
+        controller = Vehicle(recorder=SessionRecorder(auto_path=False, formats=("mcap",)))
+        runtime = ApplicationRuntime(controller, SimpleNamespace(last_error=""), inputs=False)
         with patch.object(controller.thruster_limits, "start") as start:
             self.assertEqual(runtime.command("thruster_limits_read", {}), {"ok": True})
             start.assert_called_once_with(None)
@@ -159,7 +159,7 @@ class ThrusterLimitTests(unittest.TestCase):
                 runtime.command(action, data)
         self.assertFalse(controller.set_arm(True))
         with self.assertRaisesRegex(ValueError, "confirmation"):
-            runtime.programmatic.acquire({"mode": "simulation"})
+            runtime.execution.acquire({"mode": "simulation"})
         self.assertEqual(runtime.command("manual_active", {"active": False}), {"ok": True})
 
     def test_link_loss_during_apply_does_not_report_confirmation(self):

@@ -262,13 +262,19 @@ class SurveyorWorkspaceTests(unittest.TestCase):
 
     def test_native_navigation_modes_use_owned_commands(self):
         self.controller.accept_sentence(frame("GPGGA,120000,2545.0,N,08022.5,W,1"))
-        for mode, body in [("hypack", "PSEAC,I,,,,"), ("waypoint", "PSEAC,W,0,0,0,")]:
+        for mode, body in [("hypack", "PSEAC,I,,,,")]:
             with self.subTest(mode=mode):
                 self.backend.command("ui_mode", {"mode": mode})
                 self.assertEqual(self.transport.sent[-1], body)
                 self.assertEqual(self.backend.state()["control"]["label"], "Native Surveyor UI")
                 self.backend.command("ui_mode", {"mode": "standby"})
                 self.assertIsNone(self.backend.state()["control"])
+
+    def test_waypoint_mode_requires_a_validated_upload(self):
+        self.controller.accept_sentence(frame("GPGGA,120000,2545.0,N,08022.5,W,1"))
+        with self.assertRaisesRegex(RuntimeError, "validated route"):
+            self.backend.command("ui_mode", {"mode": "waypoint"})
+        self.assertNotIn("PSEAC,W,0,0,0,", self.transport.sent)
 
     def test_unverified_modes_cannot_send_commands(self):
         for mode in ["speed", "thrusters_on", "thrusters_off"]:
@@ -370,7 +376,7 @@ class SurveyorWorkspaceTests(unittest.TestCase):
     def test_left_y_and_right_x_drive_independent_thrust_and_difference(self):
         self.backend._joystick_sample(0,0,"GAMEPAD",{})
         self.backend.command("manual",{})
-        for thrust,difference,expected_thrust,expected_difference in ((1000,0,70,0),(0,1000,0,70),(-1000,0,-70,0),(0,-1000,0,-70),(500,0,50,0),(0,-500,0,-50)):
+        for thrust,difference,expected_thrust,expected_difference in ((1000,0,100,0),(0,1000,0,100),(-1000,0,-100,0),(0,-1000,0,-100),(500,0,50,0),(0,-500,0,-50)):
             with self.subTest(thrust=thrust,difference=difference):
                 self.backend._joystick_sample(thrust,difference,"GAMEPAD",{})
                 with patch.object(self.backend._stop_ui,"wait",side_effect=[False,True]): self.backend._loop()
@@ -429,6 +435,15 @@ class SurveyorWorkspaceTests(unittest.TestCase):
         self.assertEqual(state["recovery_point"],dict(lat=25.74,lon=-80.36))
         self.assertEqual(self.transport.sent,[])
 
+    def test_sdk_draft_and_map_move_share_the_same_points(self):
+        first = dict(lat=25.75, lon=-80.37)
+        second = dict(lat=25.751, lon=-80.37)
+        self.backend.command("route_set", {"waypoints": [first]})
+        self.backend.command("move_waypoint", dict(second, index=0))
+        self.assertEqual(self.backend.command("route_get", {})["waypoints"], [second])
+        self.assertEqual(self.backend.state()["waypoints"], [second])
+        self.assertEqual(self.transport.sent, [])
+
     def test_constant_input_states_are_compacted_visually_but_all_events_are_recorded(self):
         for _ in range(5): self.recorder.record("joystick",active=False,requested_throttle=0,requested_difference=0)
         self.backend.close()
@@ -469,12 +484,26 @@ class SurveyorWorkspaceTests(unittest.TestCase):
 
     def test_rrd_replay_preserves_geography_and_uses_surveyor_plot_units(self):
         self.controller.accept_sentence(frame("PSEAA,1,2,235,0,35,0,0,-1,0"))
+        self.recorder.flush()
+        self.controller.set_thruster_mode(20, 0)
         self.backend.close()
         from boats.surveyor.backend.visualization import open_rrd
         target=Path(self.temp.name)/"replayed.rrd"
         info=open_rrd(self.path.with_suffix(".rrd"),destination=target)
         field=next(field for field in info["field_catalog"] if field["id"]=="/surveyor/PSEAA/heading_magnetic_deg")
         self.assertEqual(field["unit"],"°")
+        self.assertEqual(field["data_type"], "number")
+        fields = {item["id"]: item for item in info["field_catalog"]}
+        self.assertEqual(fields["/surveyor/PSEAD/link_has_control"]["data_type"], "bool")
+        self.assertEqual(fields["/surveyor/commands/sent_body"]["data_type"], "text")
+        commands = []
+        for chunk in RrdReader(target).stream():
+            if chunk.entity_path == "/surveyor/commands/sent_body":
+                batch = chunk.to_record_batch()
+                for index, column in enumerate(batch.schema):
+                    if (column.metadata or {}).get(b"rerun:component") == b"value":
+                        commands.extend(value for values in batch.column(index).to_pylist() if values for value in values)
+        self.assertEqual(commands[0], "PSEAC,T,0,20,0,")
         self.assertTrue(target.exists())
         self.assertNotEqual(info["recording_id"],self.backend.visualization.stream.disk.get_recording_id())
 

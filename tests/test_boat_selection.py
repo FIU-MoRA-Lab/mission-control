@@ -11,7 +11,7 @@ from backend.launch import main
 from backend.mapping.blueprint import map_view
 from backend.paths import ASSETS
 from boats.bluerobotics import paths
-from boats.bluerobotics.backend.sdk.discovery import endpoint_path
+from boats.bluerobotics.paths import endpoint_path
 
 
 class BoatSelectionTests(unittest.TestCase):

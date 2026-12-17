@@ -214,10 +214,11 @@ def run(mc, *, seconds=None):
             self.assertEqual(manifest['metadata']['seconds'], .2)
 
     def test_one_backend_runs_files_sequentially_and_records_each_separately(self):
-        path_run = '''from boats.bluerobotics.backend.sdk import Waypoint, Plan, Leg, ConstantThrottle
+        path_run = '''from boats.bluerobotics.backend.sdk import Waypoint
+from boats.bluerobotics.experiments.motion._paths import straight_path
 
 def run(mc):
-    plan = Plan([Leg(Waypoint(25.7581,-80.37365),Waypoint(25.758154,-80.37365),ConstantThrottle(1))])
+    plan = straight_path(Waypoint(25.7581,-80.37365),Waypoint(25.758154,-80.37365),1)
     execution = mc.run("path",plan)
     execution.wait_until_finished()
 '''
@@ -243,8 +244,8 @@ def run(mc):
                     self.assertGreater(len(list(make_reader(stream,validate_crcs=True).iter_messages())),2)
             self.assertEqual(len(owners),1)
             self.assertFalse((directory/'connection.json').exists())
-            self.assertEqual(len(list((directory/'session').rglob('*.mcap'))),1)
-            self.assertEqual(len(list((directory/'session').rglob('*.rrd'))),1)
+            self.assertEqual(list((directory/'session').rglob('*.mcap')), [])
+            self.assertEqual(list((directory/'session').rglob('*.rrd')), [])
             self.assertFalse((Path(tmp)/'data/logs').exists())
 
     def test_navigation_only_occurs_when_explicitly_requested_by_experiment(self):
@@ -315,7 +316,7 @@ def run(mc):
             from rerun.chunk import RrdReader
             self.assertTrue(any(chunk.entity_path == '/input/CONTROL/event'
                                 for chunk in RrdReader(run/'recording.rrd').stream()))
-            self.assertEqual(len(list((directory/'session').rglob('*.rrd'))),1)
+            self.assertEqual(list((directory/'session').rglob('*.rrd')), [])
             self.assertFalse((directory/'connection.json').exists())
 
     def test_viewer_can_attach_and_detach_without_owning_backend(self):

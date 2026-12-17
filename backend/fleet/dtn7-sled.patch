@@ -1,0 +1,96 @@
+diff --git a/core/dtn7/src/core/store/sled.rs b/core/dtn7/src/core/store/sled.rs
+index 067d3f1..34d4a55 100644
+--- a/core/dtn7/src/core/store/sled.rs
++++ b/core/dtn7/src/core/store/sled.rs
+@@ -36,8 +36,10 @@ impl BundleStore for SledBundleStore {
+     }
+     fn update_metadata(&mut self, bp: &BundlePack) -> Result<()> {
+         // TODO: check for duplicates, update, remove etc
+-        if !self.metadata.contains_key(bp.id())? {
+-            bail!("Bundle not in store!");
++        let existing = self.get_metadata(bp.id()).ok_or_else(|| anyhow::anyhow!("Bundle not in store!"))?;
++        // A concurrent forward must not resurrect metadata after body deletion.
++        if existing.has_constraint(Constraint::Deleted) && !bp.has_constraint(Constraint::Deleted) {
++            bail!("Refusing to revive a deleted bundle: {}", bp.id());
+         }
+         self.metadata.insert(bp.id(), bp.to_cbor())?;
+         self.metadata.flush()?;
+@@ -125,17 +127,13 @@ impl BundleStore for SledBundleStore {
+     }
+ 
+     fn get_bundle(&self, bpid: &str) -> Option<bp7::Bundle> {
+-        self.bundles
+-            .get(bpid)
+-            .map(|b| Bundle::try_from(b.unwrap().as_ref().to_vec()).unwrap())
+-            .ok()
++        self.bundles.get(bpid).ok().flatten()
++            .and_then(|bytes| Bundle::try_from(bytes.as_ref().to_vec()).ok())
+     }
+ 
+     fn get_metadata(&self, bpid: &str) -> Option<BundlePack> {
+-        self.metadata
+-            .get(bpid)
+-            .map(|b| b.unwrap().as_ref().into())
+-            .ok()
++        self.metadata.get(bpid).ok().flatten()
++            .map(|bytes| bytes.as_ref().into())
+     }
+ }
+ 
+@@ -156,3 +154,35 @@ impl Default for SledBundleStore {
+         Self::new()
+     }
+ }
++
++#[cfg(test)]
++mod regression_tests {
++    use super::*;
++    fn store() -> SledBundleStore {
++        let db = sled::Config::new().temporary(true).open().unwrap();
++        SledBundleStore {
++            bundles: db.open_tree("bundles").unwrap(),
++            metadata: db.open_tree("metadata").unwrap(),
++        }
++    }
++    #[test]
++    fn missing_bundle_and_metadata_are_none() {
++        let store = store();
++        assert!(store.get_bundle("missing").is_none());
++        assert!(store.get_metadata("missing").is_none());
++    }
++    #[test]
++    fn stale_forward_cannot_revive_deleted_bundle() {
++        let bytes = vec![159,137,7,4,2,130,1,105,47,47,98,47,102,108,101,101,116,130,1,100,47,47,97,47,130,1,0,130,25,3,232,1,26,5,38,92,0,68,160,46,218,104,134,1,1,0,2,68,116,101,115,116,68,222,224,185,55,255];
++        let bundle = Bundle::try_from(bytes).unwrap();
++        let mut store = store();
++        store.push(&bundle).unwrap();
++        let mut stale = store.get_metadata(&bundle.id()).unwrap();
++        stale.add_constraint(Constraint::ForwardPending);
++        store.update_metadata(&stale).unwrap();
++        store.remove(&bundle.id()).unwrap();
++        assert!(store.update_metadata(&stale).is_err());
++        assert!(store.get_metadata(&bundle.id()).unwrap().has_constraint(Constraint::Deleted));
++        assert!(store.get_bundle(&bundle.id()).is_none());
++    }
++}
+diff --git a/core/dtn7/src/dtnd/httpd.rs b/core/dtn7/src/dtnd/httpd.rs
+index 9f751a3..b9b31f7 100644
+--- a/core/dtn7/src/dtnd/httpd.rs
++++ b/core/dtn7/src/dtnd/httpd.rs
+@@ -296,8 +296,14 @@ async fn status_bundles_digest() -> String {
+     get_complete_digest()
+ }
+ //#[get("/status/store", guard = "fn_guard_localhost")]
+-async fn status_store() -> String {
+-    serde_json::to_string_pretty(&(*STORE.lock()).bundles_status()).unwrap()
++async fn status_store(Query(params): Query<std::collections::HashMap<String, String>>) -> String {
++    // Exact-ID lookup keeps local handoff checks independent of tombstone count.
++    let states = if let Some(bid) = params.get("bid") {
++        STORE.lock().get_metadata(bid).map(|bp| vec![bp.to_string()]).unwrap_or_default()
++    } else {
++        STORE.lock().bundles_status()
++    };
++    serde_json::to_string_pretty(&states).unwrap()
+ }
+ //#[get("/status/peers")]
+ async fn status_peers() -> String {

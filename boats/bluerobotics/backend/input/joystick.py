@@ -7,12 +7,21 @@ import queue
 import sys
 import time
 from boats.bluerobotics.backend.input.calibration import StickCalibration
+from .manual_control import INPUT_LEASE_S
 
 try:
     import hid
     _HID_AVAILABLE = True
 except ImportError:
     _HID_AVAILABLE = False
+
+
+class JoystickSample(tuple):
+    """Tuple-compatible input with its monotonic acquisition time preserved."""
+    def __new__(cls, axes, acquired_at=None):
+        sample = super().__new__(cls, axes)
+        sample.acquired_at = time.monotonic() if acquired_at is None else acquired_at
+        return sample
 
 
 class JoystickReader(threading.Thread):
@@ -26,8 +35,9 @@ class JoystickReader(threading.Thread):
         self.error = ""
         self.calibration = StickCalibration()
 
-    def _publish(self, axes):
+    def _publish(self, axes, *, acquired_at=None):
         """Keep the latest axis state instead of queuing stale movements."""
+        axes = JoystickSample(axes, acquired_at)
         if self.live_callback:
             self.live_callback(*axes)
         try:
@@ -44,7 +54,7 @@ class JoystickReader(threading.Thread):
 
     @staticmethod
     def normalize_position(raw, invert=False):
-        """Physical stick position before driving deadzone/gain, -1..1; Y is up."""
+        """Physical stick position before calibration, -1..1; Y is up."""
         if raw < 0 or raw > 255:
             value = raw / (32768 if raw < 0 else 32767)
         else:
@@ -59,24 +69,6 @@ class JoystickReader(threading.Thread):
             name: JoystickReader.normalize_position(data[index], invert=index in (1, 3))
             for index, name in enumerate(("left_x", "left_y", "right_x", "right_y"))
         }
-
-    @staticmethod
-    def normalize_axis(raw, invert=False):
-        """Legacy uncalibrated conversion; live driving uses StickCalibration."""
-        if raw < 0 or raw > 255:
-            value = raw / (32768 if raw < 0 else 32767)
-        else:
-            value = (raw - 128) / 128.0
-
-        # Scale up slightly to ensure worn thumbsticks can easily reach 100%
-        value = value * 1.1
-        value = max(-1.0, min(1.0, value))
-
-        if abs(value) < 0.08:
-            value = 0.0
-        if invert:
-            value = -value
-        return int(value * 1000)
 
     def run(self):
         while self.running:
@@ -109,7 +101,7 @@ class JoystickReader(threading.Thread):
                 positions = gamepad.read_positions()
                 self.calibration.expire()
                 corrected = self.calibration.update(positions)
-                throttle, yaw = (int(max(-1.0, min(1.0, corrected[name] * 1.1)) * 1000)
+                throttle, yaw = (int(max(-1.0, min(1.0, corrected[name])) * 1000)
                                  for name in ("left_y", "right_x"))
                 if self.calibration.snapshot()["pending"]:
                     throttle = yaw = 0
@@ -167,6 +159,7 @@ class JoystickReader(threading.Thread):
             positions = dict.fromkeys(("left_x", "left_y", "right_x", "right_y"), 0.0)
             raw_axes = []
             have_positions = False
+            last_report_at = None
 
             last_control_sample = 0.0
             while self.running:
@@ -175,13 +168,20 @@ class JoystickReader(threading.Thread):
                 self.calibration.expire()
                 decoded = decoder.decode(data)
                 if decoded is not None:
+                    last_report_at = time.monotonic()
                     positions, raw_axes = decoded
                     have_positions = True
                     corrected = self.calibration.update(positions)
-                    axes["throttle"] = int(max(-1.0, min(1.0, corrected["left_y"] * 1.1)) * 1000)
-                    axes["yaw"] = int(max(-1.0, min(1.0, corrected["right_x"] * 1.1)) * 1000)
+                    axes["throttle"] = int(max(-1.0, min(1.0, corrected["left_y"])) * 1000)
+                    axes["yaw"] = int(max(-1.0, min(1.0, corrected["right_x"])) * 1000)
                 if not have_positions:
                     continue
+                if time.monotonic() - last_report_at >= INPUT_LEASE_S:
+                    have_positions = False
+                    self.error = "Joystick reports stopped for 400 ms"
+                    self._publish((0, 0, "NO JOYSTICK"))
+                    continue
+                self.error = ""
                 if self.calibration.snapshot()["pending"]:
                     axes = {"throttle": 0, "yaw": 0}
                 sample = (axes["throttle"], axes["yaw"], "GAMEPAD", positions.copy(), raw_axes.copy(), time.time_ns())
@@ -189,7 +189,7 @@ class JoystickReader(threading.Thread):
                     self.live_callback(*sample)
                 # Control state/recording keep their 20 Hz cadence, independently of display.
                 if time.monotonic() - last_control_sample >= 0.05:
-                    self._publish(sample)
+                    self._publish(sample, acquired_at=last_report_at)
                     last_control_sample = time.monotonic()
         except Exception as exc:
             self.error = f"Joystick read failed: {exc}"

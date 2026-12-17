@@ -89,7 +89,7 @@ from boats.bluerobotics.backend.logger.records import input_record
 with SessionRecorder(sys.argv[1], formats=('mcap','jsonl')) as recorder:
     recorder.write(input_record({'left_x':.5}))
 assert 'rerun' not in sys.modules
-assert 'boats.bluerobotics.backend.controller.vehicle_control' not in sys.modules
+assert 'boats.bluerobotics.backend.vehicle.vehicle' not in sys.modules
 """
             result = subprocess.run([sys.executable, '-c', code, str(Path(tmp)/'minimal')], cwd=ROOT, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -109,7 +109,7 @@ class PassiveRecorderTests(unittest.TestCase):
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as reserve:
                 reserve.bind(('127.0.0.1',0)); port=reserve.getsockname()[1]
             prefix=Path(tmp)/'capture'
-            process=subprocess.Popen([sys.executable,'-u','-m','boats.bluerobotics.backend.logger','--connection',f'udpin:127.0.0.1:{port}','--output',str(prefix),'--duration','1.0'],
+            process=subprocess.Popen([sys.executable,'-u','-m','boats.bluerobotics.backend.logger','--no-fleet','--connection',f'udpin:127.0.0.1:{port}','--output',str(prefix),'--duration','1.0'],
                 cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             try:
                 with selectors.DefaultSelector() as selector:

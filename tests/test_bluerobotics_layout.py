@@ -1,5 +1,4 @@
 """The shared implementation is the only code package for both boat profiles."""
-import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -11,21 +10,19 @@ from boats.bluerobotics.profile import load_profile
 
 
 class BlueRoboticsLayoutTests(unittest.TestCase):
-    def test_boat_folders_contain_only_settings_and_documentation(self):
+    def test_boat_configs_live_under_the_shared_stack(self):
         for boat in ('heron', 'blueboat'):
             with self.subTest(boat=boat):
-                directory = ROOT / 'boats' / boat
-                self.assertEqual([p.name for p in directory.iterdir() if p.is_dir()], ['settings'])
-                self.assertTrue(all(p.suffix == '.md' for p in directory.iterdir() if p.is_file()))
-                self.assertEqual(list((directory / 'settings').rglob('*.py')), [])
-                self.assertIsNone(importlib.util.find_spec(f'boats.{boat}.backend'))
-                self.assertIsNone(importlib.util.find_spec(f'boats.{boat}.paths'))
+                directory = ROOT / 'boats' / 'bluerobotics' / 'settings' / boat
+                self.assertTrue(directory.is_dir())
+                self.assertFalse((ROOT / 'boats' / boat).exists())
+                self.assertEqual(list(directory.rglob('*.py')), [])
 
     def test_boats_have_independent_resource_roots(self):
         heron, blueboat = (load_profile(name) for name in ('heron', 'blueboat'))
         self.assertNotEqual(heron.config_directory, blueboat.config_directory)
         for profile in (heron, blueboat):
-            self.assertEqual(profile.config_directory, ROOT / 'boats' / profile.name / 'settings')
+            self.assertEqual(profile.config_directory, ROOT / 'boats' / 'bluerobotics' / 'settings' / profile.name)
             self.assertTrue((profile.config_directory / 'fiu_lake.geojson').is_file())
             self.assertTrue((profile.config_directory / 'experiments/corridor.json').is_file())
 

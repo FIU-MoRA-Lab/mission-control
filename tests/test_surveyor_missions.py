@@ -6,13 +6,15 @@ import threading
 import time
 import unittest
 from unittest.mock import Mock
+from control_fixtures import mission_geometry
 
 from backend.bridge.http_server import make_server
+from backend.sdk import MissionControl, Waypoint as SDKWaypoint
 from boats.surveyor.backend.bridge.runtime import SurveyorBackend
 from boats.surveyor.backend.controller import SurveyorController
 from boats.surveyor.backend.controller.missions import Route, Waypoint, upload_bodies, waypoint_body
 from boats.surveyor.backend.recording import SurveyorRecorder
-from boats.surveyor.backend.sdk import MissionControl, Mission
+from boats.surveyor.backend.sdk import Mission
 from boats.surveyor.backend.searobotics.commands import encode_sentence
 from test_surveyor_controller import ScriptedTransport, STATUS, NO_FIX, frame
 
@@ -46,7 +48,7 @@ class RouteTests(unittest.TestCase):
             dict(waypoints=[dict(latitude=True, longitude=0)], recovery_point=dict(latitude=0, longitude=0)),
             dict(waypoints=[dict(latitude=0, longitude=0)], recovery_point=None),
             dict(waypoints=[dict(latitude=0, longitude=0)], recovery_point=dict(latitude=0, longitude=0), throttle_pct=0),
-            dict(waypoints=[dict(latitude=0, longitude=0)], recovery_point=dict(latitude=0, longitude=0), throttle_pct=71),
+            dict(waypoints=[dict(latitude=0, longitude=0)], recovery_point=dict(latitude=0, longitude=0), throttle_pct=101),
             dict(waypoints=[dict(latitude=0, longitude=0)], recovery_point=dict(latitude=0, longitude=0), throttle_pct=2.5),
         ):
             with self.subTest(data=data), self.assertRaises(ValueError):
@@ -58,6 +60,7 @@ class MissionTests(unittest.TestCase):
         self.now = 100.0
         self.transport = ScriptedTransport()
         self.controller = SurveyorController(transport=self.transport, allow_commands=True, clock=lambda: self.now)
+        self.controller.mission_geometry = mission_geometry()
         self.backend = SurveyorBackend(self.controller, record=False, clock=lambda: self.now)
         self.controller.connect()
         self.controller.accept_sentence(STATUS)
@@ -419,6 +422,7 @@ class MissionSdkTests(unittest.TestCase):
             path = Path(tmp) / "events.jsonl"
             transport = ScriptedTransport()
             controller = SurveyorController(transport=transport, allow_commands=True, recorder=SurveyorRecorder(path))
+            controller.mission_geometry = mission_geometry()
             backend = SurveyorBackend(controller)
             backend.missions.upload_interval = 0.005
             backend.start()
@@ -439,13 +443,18 @@ class MissionSdkTests(unittest.TestCase):
                 deadline = time.monotonic() + 1
                 while not backend.state()["status_fresh"] and time.monotonic() < deadline:
                     time.sleep(0.01)
-                with MissionControl(f"http://127.0.0.1:{server.server_port}", "test-token") as mc:
+                endpoint = Path(tmp) / "connection.json"
+                endpoint.write_text(json.dumps(dict(boat="surveyor", api_version=1,
+                                                    url=f"http://127.0.0.1:{server.server_port}",
+                                                    token="test-token")))
+                with MissionControl.connect(endpoint, boat="surveyor") as mc:
                     with mc.control() as control:
                         plan = Route((Waypoint(25.75, -80.375),), Waypoint(25.75, -80.375), 10)
-                        mission = control.upload_route(plan)
-                        self.assertEqual(mission.wait_until_uploaded(timeout=3)["upload_outcome"], "transmitted")
-                        mission.start(timeout_s=3, mode_timeout_s=1)
-                        self.assertEqual(mission.wait_until_finished(timeout=3)["status"], "completed")
+                        result = control.go_to(SDKWaypoint(25.75, -80.375),
+                                               recovery_point=SDKWaypoint(25.75, -80.375),
+                                               throttle_pct=10, timeout_s=3)
+                        self.assertEqual(result["upload_outcome"], "transmitted")
+                        self.assertEqual(result["status"], "completed")
             finally:
                 server.shutdown()
                 server.server_close()

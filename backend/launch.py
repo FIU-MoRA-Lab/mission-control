@@ -25,16 +25,26 @@ def launch_viewer(args=(), *, attach=None):
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--boat', choices=('heron', 'blueboat', 'surveyor'), default='heron')
+    parser.add_argument('--fleet-config', help='DTN7 node config; defaults to the installed boats fleet')
+    parser.add_argument('--no-fleet', action='store_true', help='Disable the SQLite/DTN7 recorder for this launch')
+    parser.add_argument('--agent', help='Unique recorder/agent name; defaults to the selected boat')
     selection, args = parser.parse_known_args()
-    previous = os.environ.get('MISSION_CONTROL_VEHICLE_PROFILE')
-    os.environ['MISSION_CONTROL_VEHICLE_PROFILE'] = ('blueboat' if selection.boat == 'blueboat' else 'heron')
+    keys = ('MISSION_CONTROL_VEHICLE_PROFILE', 'MISSION_CONTROL_FLEET_CONFIG',
+            'MISSION_CONTROL_AGENT_ID', 'MISSION_CONTROL_FLEET_DISABLED')
+    previous = {key: os.environ.get(key) for key in keys}
     try:
+        os.environ['MISSION_CONTROL_VEHICLE_PROFILE'] = ('blueboat' if selection.boat == 'blueboat' else 'heron')
+        from backend.fleet.recording import configure_app
+        os.environ['MISSION_CONTROL_AGENT_ID'] = selection.agent or selection.boat
+        configure_app(selection.agent or selection.boat, config=selection.fleet_config, disabled=selection.no_fleet)
         return launch_selected(parser, selection, args)
     finally:
-        if previous is None:
-            os.environ.pop('MISSION_CONTROL_VEHICLE_PROFILE', None)
-        else:
-            os.environ['MISSION_CONTROL_VEHICLE_PROFILE'] = previous
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
 
 
 def launch_selected(parser, selection, args):

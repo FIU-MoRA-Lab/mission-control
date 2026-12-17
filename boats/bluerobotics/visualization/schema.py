@@ -20,7 +20,7 @@ TELEMETRY = {
 for _axis in ("left_x", "left_y", "right_x", "right_y"):
     TELEMETRY[f"joystick/{_axis}"] = (
         f"Joystick {_axis.replace('_', ' ')}", "normalized", "Controls",
-        "Local HID stick position before driving deadzone/gain; -1..1, X right / Y up",
+        "Local HID stick position before calibration; -1..1, X right / Y up",
     )
 DEFAULT_MAVLINK_FIELDS = {
     "RC_CHANNELS": {"chan3_raw", "chan1_raw"},

@@ -1,0 +1,54 @@
+---
+title: From shore to fleet.
+description: Run Mission Control, program your boats, and bring sensor readings back to shore.
+template: splash
+hero:
+  tagline: One workspace for boat operations, Python experiments, and sensor data. Start in simulation, connect a boat, and collect readings across your fleet.
+  actions:
+    - text: Start here
+      link: ./start/installation/
+      icon: right-arrow
+    - text: Explore the SDK
+      link: ./sdk/overview/
+      variant: secondary
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<div className="mission-label">MISSION CONTROL / OPERATOR & DEVELOPER GUIDE</div>
+
+## Pick your workflow
+
+<CardGrid>
+  <LinkCard title="Run the ground station" description="Launch the native map, vehicle controls, plots, and recordings workspace." href="./start/ui/" />
+  <LinkCard title="Control a boat with Python" description="Use the boat SDK directly or run recorded experiments in code mode." href="./start/code-mode/" />
+  <LinkCard title="Connect the fleet" description="Install durable messaging on shore and boat computers, then publish readings." href="./fleet/setup/" />
+  <LinkCard title="Bring your own sensor" description="Turn a device reading into JSONL, record it, and display it in Mission Control." href="./sensors/producers/" />
+</CardGrid>
+
+## Start with a simulated boat
+
+Run these commands from the Mission Control repository root after [installing the prerequisites](./start/installation/):
+
+```sh
+uv sync
+uv run mission-control --boat heron --demo
+```
+
+The first launch compiles the native Rust viewer. The demo provides an offline Heron workspace; no boat network setup is required.
+
+## How the pieces fit
+
+| Layer | What it does | Start here |
+| --- | --- | --- |
+| Native UI | Map, controls, plotting, recording, and a local terminal | [Run the UI](./start/ui/) |
+| Boat SDK | Authenticated Python client connected to a running local backend | [Choose a boat SDK](./sdk/overview/) |
+| Code mode | Sequential Heron/BlueBoat experiments with automatic recordings | [Run code mode](./start/code-mode/) |
+| Sensor producers | Device adapters emitting one JSON object per sample | [Add a sensor](./sensors/producers/) |
+| Fleet service | Local storage, peer synchronization, and delivery receipts | [Add readings](./fleet/readings/) |
+
+Heron and BlueBoat share a MAVLink SDK. Surveyor has a separate SeaRobotics SDK with native heading, thrust, speed, and route commands. Fleet messaging transports data independently of either control API.
+
+:::note[Command locations]
+Unless a page says otherwise, run application commands from the repository root. The documentation site itself runs from `docs/`.
+:::

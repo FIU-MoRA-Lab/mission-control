@@ -1,0 +1,64 @@
+{
+  "fleet": "boats",
+  "network": "trusted-lan",
+  "destination": "gcs",
+  "bytes_per_second": 1048576,
+  "nodes": [
+    {
+      "id": "gcs",
+      "local": true,
+      "address": "127.0.0.1",
+      "dtn7": {
+        "binary_source": "/Users/user/Documents/mission-control/state/dtn7-bin/dtnd-darwin-arm64",
+        "api_port": 3000,
+        "cla_port": 4556,
+        "peers": [
+          "tcp://127.0.0.1:14557/pi"
+        ],
+        "lifetime_seconds": 86400,
+        "cla_bind": "127.0.0.1"
+      },
+      "python": "/Users/user/.local/share/uv/python/cpython-3.13.15-macos-aarch64-none/bin/python3.13"
+    },
+    {
+      "id": "pi",
+      "host": "192.168.2.2",
+      "user": "diana",
+      "address": "192.168.2.2",
+      "sensors": [
+        {
+          "id": "pi_health_v1",
+          "command": [
+            "{python}",
+            "-m",
+            "backend.fleet.pi_health",
+            "--rate",
+            "1"
+          ],
+          "metadata": {
+            "schema": "pi_health.v1",
+            "units": {
+              "cpu_temperature_c": "degC",
+              "uptime_s": "s"
+            }
+          }
+        }
+      ],
+      "identity_file": "/Users/user/Documents/mission-control/state/fleet/pi_deploy_ed25519",
+      "known_hosts_file": "/Users/user/Documents/mission-control/state/fleet/known_hosts",
+      "dtn7": {
+        "binary_source": "/Users/user/Documents/mission-control/state/dtn7-bin/dtnd-linux-arm64",
+        "api_port": 3001,
+        "cla_port": 4557,
+        "peers": [
+          "tcp://127.0.0.1:14556/gcs"
+        ],
+        "lifetime_seconds": 86400,
+        "cla_bind": "127.0.0.1"
+      }
+    }
+  ],
+  "ingest_batch_samples": 128,
+  "ingest_batch_ms": 50,
+  "transport": "dtn7"
+}

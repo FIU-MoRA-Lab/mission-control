@@ -331,9 +331,9 @@ impl TerminalBackend {
                 }
             }
 
-            open::that(url).unwrap_or_else(|_| {
-                panic!("link opening is failed");
-            })
+            if let Err(error) = open::that(url) {
+                eprintln!("Could not open terminal link: {error}");
+            }
         }
     }
 

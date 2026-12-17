@@ -5,9 +5,8 @@ import json
 from pathlib import Path
 import time
 import requests
-from .discovery import endpoint_path
-from boats.bluerobotics.backend.control.planning import Waypoint, number
-from boats.bluerobotics.backend.control.adapter import PARAMETERS
+from boats.bluerobotics.paths import endpoint_path
+from boats.bluerobotics.backend.models import Waypoint, number
 
 
 class Run:
@@ -74,6 +73,7 @@ class Control:
 
         Omit heading to hold the starting heading. Alternatively specify a clockwise
         turn rate in degrees/second. Blocks until the duration ends; no caller sleep.
+        Heading corrections do not reduce the requested speed.
         Optional acceleration bounds the speed reference on entry and exit, within
         duration_s. This controls the reference, not guaranteed physical acceleration.
         speed_mps is metres/second, heading_deg is a clockwise compass heading
@@ -104,9 +104,29 @@ class Control:
         metres. timeout_s is the failure limit in seconds. Blocks and returns
         completed control status; raises on failure or timeout. Uses MANUAL
         feedback control and requires GPS; unavailable in no-GPS mode.
+        Forward speed is reduced while facing away from the destination, with no
+        distance-based approach taper. Arrival requests neutral, not active braking.
         """
-        return self._movement("go_to", destination=asdict(destination), speed_mps=speed_mps,
+        return self._movement("go_to", destination=asdict(Waypoint(destination.lat, destination.lon)), speed_mps=speed_mps,
                               arrival_radius_m=arrival_radius_m, timeout_s=timeout_s)
+
+    def follow_waypoints(self, waypoints, *, speed_mps=None, recovery_point=None,
+                         throttle_pct=None, arrival_radius_m=1, timeout_s=180):
+        """Visit waypoints in order under this MANUAL control scope."""
+        if recovery_point is not None or throttle_pct is not None:
+            raise ValueError("MAVLink waypoint movement uses speed_mps")
+        points = tuple(Waypoint(point.lat, point.lon) for point in waypoints)
+        if not points:
+            raise ValueError("Choose at least one waypoint")
+        timeout = number(timeout_s, 0.05, 600, "timeout_s")
+        deadline = time.monotonic() + timeout
+        for index, point in enumerate(points):
+            remaining = timeout if index == 0 else deadline - time.monotonic()
+            if remaining < 0.05:
+                raise TimeoutError("Waypoint movement timed out")
+            result = self.go_to(point, speed_mps=1 if speed_mps is None else speed_mps,
+                                arrival_radius_m=arrival_radius_m, timeout_s=remaining)
+        return result
 
     def stop(self):
         """Cancel this session's movement and command neutral immediately."""
@@ -165,14 +185,16 @@ class Control:
             if control.get("profile_complete"): return
             time.sleep(.05)
 
-    def follow(self, plan, *, valid_for_s=0.5):
-        """Replace this scope's intent with a Plan; return an acknowledgement.
+    def follow(self, path, *, valid_for_s=0.5):
+        """Submit serialized path commands; return an acknowledgement.
 
         Nonblocking. Refresh within valid_for_s seconds (0.05–5, default 0.5) to
         retain control; expiry requests neutral. Requires an axes control scope,
         GPS and geographic validation.
         """
-        return self.client._call("follow",id=self.id,plan=plan.to_dict(),valid_for_s=valid_for_s)
+        if not isinstance(path, dict):
+            raise ValueError("Path commands must be a dictionary")
+        return self.client._call("follow",id=self.id,plan=path,valid_for_s=valid_for_s)
 
     def pulse(self, duration_s, **target):
         """Hold an input on the backend clock, then request neutral; block until done.
@@ -238,6 +260,11 @@ class Routes:
     def set(self,waypoints):
         """Replace the map draft with an iterable of Waypoints; do not move the boat."""
         return self.client._call("route_set",waypoints=[asdict(p) for p in waypoints])
+
+    def move(self, index, point):
+        """Move one point in the map draft by its zero-based index."""
+        return self.client._request("/command", dict(action="move_waypoint", index=index,
+                                                     lat=point.lat, lon=point.lon))
 
     def save(self,name,waypoints=None):
         """Save Waypoints under name; omit waypoints to save the current map draft."""
@@ -305,9 +332,16 @@ class MissionControl:
             info = json.loads(path.read_text())
         except FileNotFoundError:
             raise RuntimeError("Start Mission Control first; no backend connection file exists") from None
-        client = cls(info["url"],info["token"],mode=mode)
+        return cls._connect(info["url"], info["token"], mode=mode)
+
+    @classmethod
+    def _connect(cls, url, token, *, mode):
+        client = cls(url, token, mode=mode)
         try:
-            client.testing_without_gps = bool(client.state()["sdk"].get("testing_without_gps",False))
+            state = client.state()
+            if state.get("boat") == "surveyor":
+                raise ValueError("Expected a MAVLink backend, found Surveyor")
+            client.testing_without_gps = bool(state["sdk"].get("testing_without_gps",False))
         except Exception:
             client.close()
             raise
@@ -343,38 +377,12 @@ class MissionControl:
         """Return indexed recordings and their status metadata."""
         return self._call("runs")["runs"]
 
-    def validate(self,plan):
-        """Check a Plan against the operating area; return validation details, no motion."""
-        return self._call("validate",plan=plan.to_dict())
+    def validate(self, path):
+        """Validate serialized path commands against the operating area without moving."""
+        if not isinstance(path, dict):
+            raise ValueError("Path commands must be a dictionary")
+        return self._call("validate",plan=path)
 
-    def read_parameters(self,timeout=5):
-        """Request and return the vehicle's RC/motor mapping and calibration values.
-
-        timeout is seconds; raises TimeoutError if required parameters are missing.
-        Uses still-fresh cached values and paces/retries requests for missing or
-        expired values. A timeout names the missing parameters. Reads only,
-        without changing calibration, mode or arming.
-        Optional diagnostics only: control never calls this method and does not
-        use these calibration values to transform raw MANUAL_CONTROL inputs.
-        """
-        values = self._call("parameters")
-        deadline = time.monotonic()+timeout
-        requested = {}
-        while not set(PARAMETERS) <= values.keys():
-            now = time.monotonic()
-            missing = [key for key in PARAMETERS if key not in values]
-            if now >= deadline:
-                raise TimeoutError("Vehicle did not return control parameters: " + ", ".join(missing))
-            # Pace requests and retry missing replies, preserving valid cached
-            # values. Bursting/re-clearing every parameter on each pulse loses
-            # replies on the vehicle link and can prevent the sweep finishing.
-            key = min(missing, key=lambda key:requested.get(key, -float("inf")))
-            if now-requested.get(key, -float("inf")) >= 0.5:
-                self._call("parameters",request=True,names=[key])
-                requested[key] = now
-            time.sleep(0.05)
-            values = self._call("parameters")
-        return values
 
     def set_manual(self, *, timeout_s=10):
         """Explicitly select MANUAL and wait for autopilot heartbeat confirmation.
@@ -458,7 +466,7 @@ class MissionControl:
 
         mode defaults to this client's mode. kind is 'axes' (throttle/steering)
         or 'thrusters' (left/right). 'motor_test' is reserved for isolated finite
-        live --no-gps bench pulses; use test_thruster() for setup and cleanup.
+        live --no-gps pulses using the autopilot's single-motor command.
         start optionally seeds simulation position;
         heading_deg seeds simulation's clockwise compass heading (0 north).
         Live control always uses vehicle telemetry. Optional end is a Waypoint
@@ -506,55 +514,23 @@ class MissionControl:
             while self._call("status",id=run.id)["status"] == "finishing":
                 time.sleep(0.05)
 
-    def run(self,name,plan,*,mode=None,output_dir=None,metadata=None):
-        """Start a validated Plan and return a nonblocking Run handle.
+    def run(self,name,path,*,mode=None,output_dir=None,metadata=None):
+        """Submit serialized path commands and return a nonblocking Run handle.
 
+        path is an ordinary dictionary of segments, input values and limits;
+        experiment scripts construct it. The backend validates and executes it.
         name labels execution; mode defaults to the client's selected mode.
         output_dir overrides the log root; metadata is JSON serializable.
         Uses an enclosing recording when present. Call wait_until_finished()
         on the handle to wait, or cancel() to stop. Requires GPS feedback.
         """
-        data = dict(name=name,plan=plan.to_dict(),mode=mode or self.default_mode,metadata=metadata or {})
+        if not isinstance(path, dict):
+            raise ValueError("Path commands must be a dictionary")
+        data = dict(name=name,plan=path,mode=mode or self.default_mode,metadata=metadata or {})
         if output_dir is not None: data["output_dir"] = str(output_dir)
         self._prepare_control(mode)
         return Run(self,self._call("execute",**data))
 
-    def test_thruster(self, side, *, throttle_pct, duration_s):
-        """Run an isolated Rover bench test using DO_MOTOR_TEST, not mixed axes.
-
-        Requires a live --no-gps backend. Selects MANUAL, confirms disarming,
-        then asks the firmware to arm/test only motor 3 (left) or 4 (right).
-        Percentage must be a nonzero whole number in [-100, 100]; duration is
-        positive and at most 30 seconds. Firmware times the test even if this
-        client/backend disappears, and disarms when it ends. Rover temporarily
-        suspends its GCS/throttle/crash failsafes during native motor tests;
-        the backend still monitors the link and handles stop/kill/cancellation.
-        Confirms disarming on exit. Does not change saved firmware parameters.
-        """
-        if side not in ("left", "right"):
-            raise ValueError("Thruster side must be 'left' or 'right'")
-        percent = number(throttle_pct, -100, 100, "motor test percentage")
-        duration = number(duration_s, 0, 30, "motor test duration")
-        if not percent or percent != round(percent):
-            raise ValueError("Motor test percentage must be a nonzero whole number")
-        if not duration:
-            raise ValueError("Motor test duration must be positive")
-        if self.default_mode != "live" or not self.testing_without_gps:
-            raise ValueError("Isolated motor tests require live --no-gps lab mode")
-        self.set_manual()
-        self.disarm()
-        try:
-            with self.control(kind="motor_test") as control:
-                control.pulse(duration, left=percent / 100 if side == "left" else 0,
-                              right=percent / 100 if side == "right" else 0)
-        except BaseException as failure:
-            try:
-                self.disarm()
-            except BaseException as cleanup:
-                raise BaseExceptionGroup("Motor test and disarm both failed", [failure, cleanup]) from None
-            raise
-        else:
-            self.disarm()
 
     def run_thruster(self, side, *, throttle_pct, duration_s, mode=None, start=None):
         """Run one thruster at a throttle percentage; keep the other neutral.

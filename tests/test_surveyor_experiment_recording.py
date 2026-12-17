@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import queue
 import tempfile
+from control_fixtures import mission_geometry
 import unittest
 from unittest.mock import patch
 
@@ -23,9 +24,10 @@ class ExperimentRecordingTests(unittest.TestCase):
         self.log_root.start()
         self.addCleanup(self.log_root.stop)
         self.recorder = SurveyorRecorder(self.root / "manual.jsonl")
-        self.recorder.open()
+        self.recorder.open(defer_files=True)
         self.transport = ScriptedTransport()
         self.controller = SurveyorController(transport=self.transport, allow_commands=True, recorder=self.recorder)
+        self.controller.mission_geometry = mission_geometry()
         self.backend = SurveyorBackend(self.controller)
         self.addCleanup(self.backend.close)
         self.controller.connect()

@@ -7,7 +7,7 @@ from backend import paths as shared
 from boats.bluerobotics.profile import current_profile
 from backend.paths import ROOT, ASSETS, FRONTEND, partial_path, publish_file
 
-BOAT_ROOT = ROOT / 'boats' / current_profile().name
+BOAT_ROOT = ROOT / 'boats' / 'bluerobotics'
 CONFIG = current_profile().config_directory
 
 
@@ -38,3 +38,8 @@ def session_path(label='live', *, create_directory=True):
 
 def recording_path(label='live'):
     return session_path(label).with_suffix('.rrd')
+
+
+def endpoint_path():
+    """Private local backend descriptor, scoped to the selected boat."""
+    return Path(os.environ.get("MISSION_CONTROL_ENDPOINT_FILE", data_directory()/".mission-control"/"connection.json"))

@@ -25,7 +25,7 @@ class McapLogger:
         self._writer.add_metadata("mission-control.clocks", {
             "log_time": "ground-station arrival/acquisition Unix nanoseconds (index only)",
             "publish_time": "source timestamp nanoseconds; if unavailable, log_time per MCAP specification; payload.clock remains unavailable",
-            "primary_timestamp": "payload timestamp_ns: onboard for rx, ground station for input/tx; never substitute arrival for missing onboard time",
+            "primary_timestamp": "payload timestamp_ns: onboard for rx, explicit device clock for sensors, ground station for input/tx; never substitute arrival for missing source time",
         })
 
     def write(self, record):

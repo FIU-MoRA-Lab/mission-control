@@ -1,7 +1,7 @@
 //! Hook for Mission Control's map toolbar and geographic waypoint interaction.
 use std::sync::{Mutex, OnceLock};
 pub use walkers::{Projector, lat_lon};
-type PlanningUi = Box<
+pub type PlanningUi = Box<
     dyn FnMut(&mut egui::Ui, Option<(&Projector<'_>, &egui::Response)>, bool, &mut bool) -> bool
         + Send,
 >;
@@ -9,7 +9,7 @@ static UI: OnceLock<Mutex<Option<PlanningUi>>> = OnceLock::new();
 pub fn install_planning_ui(callback: PlanningUi) {
     *UI.get_or_init(Default::default).lock().unwrap() = Some(callback);
 }
-pub(crate) fn draw(
+pub fn draw(
     ctx: &re_viewer_context::ViewerContext<'_>,
     ui: &mut egui::Ui,
     map: Option<(&Projector<'_>, &egui::Response)>,

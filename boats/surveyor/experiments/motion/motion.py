@@ -8,7 +8,7 @@ import time
 from boats.surveyor.backend.sdk import MissionControl, Route, Waypoint
 from boats.bluerobotics.backend.mapping.constraints import OperatingArea
 from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
-from boats.bluerobotics.backend.control.planning import Waypoint as AreaWaypoint
+from boats.bluerobotics.backend.models import Waypoint as AreaWaypoint
 
 DEFAULT_ROUTE = Path(__file__).with_name("corridor.json")
 DEFAULT_ZIGZAG = Path(__file__).with_name("zigzag.json")

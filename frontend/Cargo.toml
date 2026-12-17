@@ -11,17 +11,17 @@ path = "main.rs"
 [dependencies]
 egui_term = { path = "vendor/egui_term" }
 tempfile = "3"
-rerun = { version = "=0.45.0", default-features = false, features = ["native_viewer", "sdk", "server", "log_setup", "map_view"] }
-re_view_map = "=0.45.0"
+rerun = { version = "=0.46.1", default-features = false, features = ["native_viewer", "sdk", "server", "log_setup", "map_view"] }
+re_view_map = "=0.46.1"
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
 rfd = "=0.17.2"
 walkers = { package = "re_walkers", version = "=0.66.1" }
-re_viewer_context = "=0.45.0"
-re_sdk_types = "=0.45.0"
-re_view = "=0.45.0"
-re_query = "=0.45.0"
-re_ui = "=0.45.0"
+re_viewer_context = "=0.46.1"
+re_sdk_types = "=0.46.1"
+re_view = "=0.46.1"
+re_query = "=0.46.1"
+re_ui = "=0.46.1"
 
 [profile.dev]
 # The unoptimized Rerun dependency graph exceeds Apple's 16 MiB compact-unwind

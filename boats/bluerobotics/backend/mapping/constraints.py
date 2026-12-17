@@ -3,7 +3,7 @@ import hashlib
 import json
 import math
 from boats.bluerobotics.backend.mapping.lake import LakeSafetyGeometry
-from boats.bluerobotics.backend.control.planning import Waypoint
+from boats.bluerobotics.backend.models import Waypoint
 
 
 def xy(point, origin):
@@ -95,6 +95,20 @@ class OperatingArea:
         if any(projection(center,a,b)[1] <= self.padding + 1e-7 for center in self.centers):
             return "fountain_exclusion"
         return None
+
+    def validate_route(self, points, *, start=None, recovery=None):
+        """Validate every segment, including the live approach and recovery."""
+        points = list(points)
+        if not points:
+            raise ValueError("A route needs at least one waypoint")
+        path = ([start] if start is not None else []) + points
+        segments = list(zip(path, path[1:])) or [(points[0], points[0])]
+        if recovery is not None:
+            segments.extend((point, recovery) for point in path)
+        for index, (a, b) in enumerate(segments):
+            issue = self.segment_issue(a, b)
+            if issue:
+                raise ValueError(f"Unsafe route segment {index}: {issue}")
 
     def validate(self, plan):
         issues = []

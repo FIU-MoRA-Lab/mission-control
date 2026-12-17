@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Configure the selected Blue Robotics boat's host Ethernet connection.
 
-Settings come from boats/<boat>/settings/vehicle.toml. Select the boat before
+Settings come from boats/bluerobotics/settings/<boat>/vehicle.toml. Select the boat before
 starting this module with MISSION_CONTROL_VEHICLE_PROFILE=heron or blueboat.
 """
 

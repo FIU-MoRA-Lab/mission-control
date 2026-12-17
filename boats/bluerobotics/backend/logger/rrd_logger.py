@@ -11,7 +11,36 @@ from .typed_fields import log_decoded_fields
 from boats.bluerobotics.visualization.diagnostics import RecordDiagnostics, chart_fields
 
 
+class _AgentStream:
+    """Scope every field, diagnostic and boot clock to its original agent/session."""
+    def __init__(self, stream, scope, session):
+        self.stream, self.scope = stream, scope
+        import hashlib
+        self.clock_suffix = hashlib.sha256((scope + "/" + session).encode()).hexdigest()[:16]
+
+    def reset_time(self):
+        self.stream.reset_time()
+
+    def set_time(self, name, **kwargs):
+        if name.startswith(("vehicle_boot_", "sensor_boot_")):
+            name += "_" + self.clock_suffix
+        self.stream.set_time(name, **kwargs)
+
+    def log(self, path, *args, **kwargs):
+        self.stream.log(self.scope + "/" + str(path).lstrip("/"), *args, **kwargs)
+
+
 def log_record(stream, record, *, started_ns, diagnostics=None):
+    if record.payload.get("fleet_id"):
+        from dataclasses import replace
+        p = record.payload
+        scope = f"/agents/{p['fleet_origin']}/{p['fleet_agent']}/{p['fleet_destination']}"
+        stream = _AgentStream(stream, scope, p['fleet_session'])
+        record = replace(record, topic=record.topic.removeprefix(scope))
+        if diagnostics is not None:
+            if not hasattr(diagnostics, "_fleet_scopes"):
+                diagnostics._fleet_scopes = {}
+            diagnostics = diagnostics._fleet_scopes.setdefault((scope, p['fleet_session']), RecordDiagnostics())
     # Reset inherited clocks so an input record never acquires a vehicle timeline.
     stream.reset_time()
     stream.set_time("mission", duration=np.timedelta64(record.receive_timestamp_ns - started_ns, "ns"))
@@ -20,6 +49,10 @@ def log_record(stream, record, *, started_ns, diagnostics=None):
         if record.clock == "vehicle_boot":
             source = f"vehicle_boot_{record.payload['sys_id']}_{record.payload['comp_id']}"
             stream.set_time(source, duration=np.timedelta64(record.timestamp_ns, "ns"))
+        elif record.clock == "sensor_boot":
+            stream.set_time(f"sensor_boot_{record.payload['sensor_id']}", duration=np.timedelta64(record.timestamp_ns, "ns"))
+        elif record.clock == "sensor_unix":
+            stream.set_time(f"sensor_time_{record.payload['sensor_id']}", timestamp=np.datetime64(record.timestamp_ns, "ns"))
         elif record.clock == "vehicle_unix":
             stream.set_time("vehicle_time", timestamp=np.datetime64(record.timestamp_ns, "ns"))
         else:
@@ -81,19 +114,6 @@ class RrdLogger:
     def write(self, record):
         if not self.stream: raise RuntimeError("RRD writer is not open")
         log_record(self.stream, record, started_ns=self.started_ns, diagnostics=self.diagnostics)
-
-    def write_camera_frame(self, contents, received_ns):
-        """Write a JPEG with explicit receipt/run timelines, without inherited clocks.
-
-        send_columns ignores stateful stream time, so camera callbacks cannot
-        borrow or overwrite the telemetry writer's vehicle clock.
-        """
-        if not self.stream or self.closed:
-            raise RuntimeError("RRD writer is not open")
-        self.stream.send_columns("camera/image", indexes=[
-            rr.TimeColumn("mission",duration=[np.timedelta64(received_ns-self.started_ns,"ns")]),
-            rr.TimeColumn("receive_time",timestamp=[np.datetime64(received_ns,"ns")]),
-        ], columns=rr.EncodedImage.columns(blob=[contents],media_type=["image/jpeg"]),strict=True)
 
     def flush(self):
         if self.stream: self.stream.flush(timeout_sec=2)

@@ -6,7 +6,7 @@ use walkers::{
 };
 
 #[derive(Clone)]
-pub(crate) struct FiuSource {
+pub struct FiuSource {
     root: String,
     token: String,
     center_lat: f64,
@@ -23,13 +23,13 @@ pub fn configure_fiu(port: u16, token: String, center_lat: f64, center_lon: f64)
         center_lon,
     });
 }
-pub(crate) fn source() -> Option<FiuSource> {
+pub fn source() -> Option<FiuSource> {
     FIU.get_or_init(|| RwLock::new(None))
         .read()
         .unwrap()
         .clone()
 }
-pub(crate) fn center() -> Option<Position> {
+pub fn center() -> Option<Position> {
     source().map(|source| walkers::lat_lon(source.center_lat, source.center_lon))
 }
 impl TileSource for FiuSource {

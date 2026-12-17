@@ -1,5 +1,4 @@
 """Checkbox-driven field visibility, with simultaneous charts and explicit map layers."""
-import uuid
 import rerun.blueprint as rrb
 from backend.mapping.blueprint import map_view, stable
 from boats.bluerobotics.visualization.schema import default_fields, field_catalog
@@ -54,27 +53,20 @@ def blueprint(*, catalog=None, visible_fields=None, preset="fields", presets=Non
         }
         view_class = rrb.DataframeView if field.get("data_type") == "text" else rrb.TimeSeriesView
         views.append(stable(view_class(origin="/", contents=[field["path"]], name=title, **({"overrides": overrides} if overrides else {})), field["id"]))
-    camera_view = stable(rrb.Spatial2DView(origin="/camera", contents=["/camera/image"],
-                                          name="Camera", background=[18, 24, 32]), "camera")
-    map_and_camera = rrb.Horizontal(map_view(map_contents), camera_view, column_shares=[1, 1])
-    map_and_camera.id = uuid.uuid5(uuid.NAMESPACE_URL, "mission-control/map-and-camera")
     activity = stable(rrb.StateTimelineView(origin="/", contents=["/state_changes/**"], name="Activity & state changes"), "activity-state-timeline")
     boolean_paths = [field["path"] for field in enabled if field.get("data_type") in {"bool", "state"}]
     if boolean_paths and preset != "state_changes":
         views.append(stable(rrb.StateTimelineView(origin="/", contents=boolean_paths, name="Boolean & categorical states"), "booleans"))
-    # Presets group related signals; other selected fields retain individual charts.
-    charts = [rrb.Horizontal(*views[i:i+3]) for i in range(0, len(views), 3)]
-    parts = [map_and_camera, *charts, activity]
-    shares = [4, *([2] * len(charts)), 2]
+    # Stack selected charts beside the map, with activity spanning the bottom.
     if preset == "state_changes":
-        parts.insert(1, stable(rrb.StateTimelineView(origin="/", contents=["/state_changes/**", *boolean_paths], name="State changes"), "state-timeline"))
-        shares.insert(1, 4)
+        views.insert(0, stable(rrb.StateTimelineView(origin="/", contents=["/state_changes/**", *boolean_paths], name="State changes"), "state-timeline"))
     if preset in {"states", "activity"}:
-        parts.append(stable(rrb.TextLogView(origin="/events/errors", name="Warnings & errors"), "errors"))
-        shares.append(1.5)
+        views.append(stable(rrb.TextLogView(origin="/events/errors", name="Warnings & errors"), "errors"))
         message_paths = [field["path"] for field in enabled if field.get("data_type") in {"bool", "text"}]
         if message_paths:
-            parts.append(stable(rrb.DataframeView(origin="/", contents=message_paths, name="Boolean & text message data"), "message-data"))
-            shares.append(1.5)
-    return rrb.Blueprint(rrb.Vertical(*parts, row_shares=shares),
+            views.append(stable(rrb.DataframeView(origin="/", contents=message_paths, name="Boolean & text message data"), "message-data"))
+    main = map_view(map_contents)
+    if views:
+        main = rrb.Horizontal(main, rrb.Vertical(*views), column_shares=[3, 2])
+    return rrb.Blueprint(rrb.Vertical(main, activity, row_shares=[4, 1]),
                          collapse_panels=True, auto_views=False, auto_layout=False)

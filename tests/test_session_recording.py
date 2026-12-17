@@ -13,8 +13,8 @@ from unittest.mock import Mock, patch
 from mcap.reader import make_reader
 from pymavlink import mavutil
 import rerun as rr
-from boats.bluerobotics.backend.bridge.runtime import MissionBackend
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.application.workspace import MissionWorkspace
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from backend.mapping.tiles import RasterTiles
 from boats.bluerobotics.visualization.viewer_stream import ViewerStream
 
@@ -34,14 +34,16 @@ class SessionRecordingTests(unittest.TestCase):
             with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
                 "MISSION_CONTROL_DATA_DIR": tmp,
             }, clear=True):
-                controller = VehicleController()
-                backend = MissionBackend(controller, RasterTiles(ROOT/"assets/fiu-basemap", tmp),
+                controller = Vehicle()
+                backend = MissionWorkspace(controller, RasterTiles(ROOT/"assets/fiu-basemap", tmp),
                                          None, demo=True, inputs=False)
                 viewer = Mock()
                 backend.telemetry.stream.viewer = viewer
                 backend.start()
                 try:
                     self.assertEqual(backend.state()["recording_status"], "paused")
+                    self.assertNotIn("camera", backend.state())
+                    self.assertFalse(hasattr(backend, "camera"))
                     controller.recorder.log_input({"left_x": 0.5})
                     self.assertFalse(list((Path(tmp)/"logs").rglob("*")))
                     if operation:
@@ -70,8 +72,8 @@ class SessionRecordingTests(unittest.TestCase):
 
     def test_formats_share_one_session_folder_and_payloads_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MISSION_CONTROL_DATA_DIR": tmp}, clear=True):
-            controller = VehicleController()
-            backend = MissionBackend(controller, RasterTiles(ROOT/"assets/fiu-basemap", tmp), None, demo=True)
+            controller = Vehicle()
+            backend = MissionWorkspace(controller, RasterTiles(ROOT/"assets/fiu-basemap", tmp), None, demo=True)
             backend.start()
             logger = controller.recorder
             try:

@@ -8,8 +8,8 @@ mod visualizers;
 
 pub use map_view::MapView;
 
-mod fiu_source;
+pub mod fiu_source;
 pub use fiu_source::configure_fiu;
 
-mod planning;
-pub use planning::{install_planning_ui, Projector, lat_lon};
+pub mod planning;
+pub use planning::{Projector, install_planning_ui, lat_lon};

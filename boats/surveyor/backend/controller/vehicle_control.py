@@ -40,7 +40,10 @@ class SurveyorController:
         self._control_until = None
         self._needs_gps = False
         self._stop_latched = False
+        self._stop_status_ns = None
+        self._standby_on_reconnect = False
         self._connection_generation = 0
+        self.waypoint_guard = None
 
     def _record(self, event, **data):
         if self.recorder is None:
@@ -65,14 +68,19 @@ class SurveyorController:
                 self._messages.clear()
                 self._power_requests.clear()
                 self._error = None
+            if self._standby_on_reconnect and self.allow_commands:
+                # An uncertain motion write may already be executing onboard.
+                # Restore standby before a fresh client can regain control.
+                self.set_standby_mode()
+                self._standby_on_reconnect = False
             self._record("connected")
 
     def disconnect(self, error):
         with self._commands:
-            self.transport.close()
             with self._lock:
                 if self._control_until is not None:
-                    self._stop_latched = True
+                    self._latch_stop()
+                    self._standby_on_reconnect = True
                 self._connected = False
                 self._control_until = None
                 self._values.clear()
@@ -80,7 +88,10 @@ class SurveyorController:
                 self._power_requests.clear()
                 self._last_receive = None
                 self._error = str(error)
-            self._record("disconnected", error=str(error))
+            try:
+                self.transport.close()
+            finally:
+                self._record("disconnected", error=str(error))
 
     def accept_sentence(self, raw):
         received_ns = time.time_ns()
@@ -152,7 +163,7 @@ class SurveyorController:
         now = self._clock()
         if not self._fresh("PSEAD", now):
             raise RuntimeError("Fresh Surveyor control status is required")
-        if self._values.get("link_has_control") is False:
+        if self._values.get("link_has_control") is not True:
             raise RuntimeError("This Surveyor link does not have control authority. Use the primary command port (8001 on this boat) or hand control to this operator.")
         if gps and not self._gps_ready(now):
             raise RuntimeError("A fresh GPS fix is required for this mode")
@@ -174,10 +185,11 @@ class SurveyorController:
             self._record("command_requested", **command)
             try:
                 raw = self.transport.send_body(body)
-            except (OSError, RuntimeError) as exc:
+            except Exception as exc:
                 with self._lock:
                     command.update(outcome="uncertain", error=str(exc))
-                    self._stop_latched = True
+                    self._latch_stop()
+                    self._standby_on_reconnect = True
                 self._record("command_failed", **command)
                 self.disconnect(exc)
                 raise
@@ -231,7 +243,11 @@ class SurveyorController:
 
     def set_waypoint_mode(self):
         """Activate the route already stored onboard; this does not upload one."""
-        return self._send("PSEAC,W,0,0,0,", motion=True, gps=True)
+        with self._commands:
+            if self.waypoint_guard is None:
+                raise RuntimeError("Upload a validated route before selecting waypoint mode")
+            self.waypoint_guard()
+            return self._send("PSEAC,W,0,0,0,", motion=True, gps=True)
 
     def set_hypack_mode(self):
         """Select external HYPACK navigation (PSEAC mode I).
@@ -259,16 +275,26 @@ class SurveyorController:
         with self._commands:
             self._record("stop_requested", reason=reason)
             with self._lock:
-                self._stop_latched = True
+                self._latch_stop()
             for _ in range(5):
                 self._send("PSEAC,T,0,0,0,", stop=True)
             # Finish in standby so no onboard direct-thrust mode remains active.
             return self.set_standby_mode()
 
+    def _latch_stop(self):
+        self._stop_latched = True
+        self._stop_status_ns = self._messages.get("PSEAD", {}).get("received_ns")
+
     def reset_stop(self):
         with self._commands, self._lock:
             # Check the other preconditions while preserving the latch on failure.
             latched = self._stop_latched
+            if latched:
+                status = self._messages.get("PSEAD", {})
+                if (not self._fresh("PSEAD", self._clock())
+                        or status.get("received_ns") == self._stop_status_ns
+                        or status.get("values", {}).get("control_mode_code") != "L"):
+                    raise RuntimeError("A new standby status report is required before resetting stop")
             self._stop_latched = False
             try:
                 self._require_control()
@@ -285,12 +311,12 @@ class SurveyorController:
                 now = self._clock()
                 reason = ("lease_expired" if now >= self._control_until else
                           "status_stale" if not self._fresh("PSEAD", now) else
-                          "control_authority_lost" if self._values.get("link_has_control") is False else
+                          "control_authority_lost" if self._values.get("link_has_control") is not True else
                           "gps_unavailable" if self._needs_gps and not self._gps_ready(now) else None)
                 if reason is None:
                     return
                 self._control_until = None
-                self._stop_latched = True
+                self._latch_stop()
             self._record("control_expired", reason=reason)
             self.set_standby_mode()
 

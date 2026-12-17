@@ -35,7 +35,14 @@ def main(argv=None):
     parser.add_argument("--camera-url", default=SurveyorEndpoints.camera_url)
     parser.add_argument("--lidar-url", default=SurveyorEndpoints.lidar_url)
     parser.add_argument("--exo2-url", default=SurveyorEndpoints.exo2_url)
+    parser.add_argument('--fleet-config', type=Path)
+    parser.add_argument('--no-fleet', action='store_true')
+    parser.add_argument('--agent')
     args = parser.parse_args(argv)
+    from backend.fleet.recording import configure_app
+    configure_app(args.agent or 'surveyor', config=args.fleet_config, disabled=args.no_fleet)
+    if args.agent:
+        os.environ['MISSION_CONTROL_AGENT_ID'] = args.agent
     try:
         endpoints = SurveyorEndpoints(host=args.host, port=args.port, camera_url=args.camera_url,
                                      lidar_url=args.lidar_url, exo2_url=args.exo2_url)

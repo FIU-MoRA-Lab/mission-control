@@ -1,8 +1,7 @@
-"""Explicit setup waits for confirmed vehicle state; parameter reads tolerate loss."""
+"""Explicit setup waits for confirmed vehicle state."""
 import unittest
 from unittest.mock import Mock, patch
 
-from boats.bluerobotics.backend.control.adapter import PARAMETERS
 from boats.bluerobotics.backend.sdk import MissionControl
 
 
@@ -52,38 +51,7 @@ class VehicleSdkTests(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError,'confirm arm'):
                 self.mc.arm(timeout_s=1)
 
-    def test_lost_parameter_replies_are_retried_without_discarding_other_values(self):
-        missing = PARAMETERS[:2]
-        values = {key:0 for key in PARAMETERS if key not in missing}
-        requests = []
-        clock = [0]
 
-        def call(operation, **data):
-            self.assertEqual(operation,'parameters')
-            if data.get('request'):
-                key, = data['names']
-                requests.append(key)
-                # Lose the first reply for the first parameter.
-                if key != missing[0] or requests.count(key) == 2:
-                    values[key] = 1
-            return dict(values)
-
-        with patch.object(self.mc,'_call',side_effect=call), \
-             patch('time.monotonic',side_effect=lambda:clock[0]), \
-             patch('time.sleep',side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)):
-            result = self.mc.read_parameters(timeout=2)
-        self.assertEqual(set(result),set(PARAMETERS))
-        self.assertEqual(requests.count(missing[0]),2)
-        self.assertEqual(requests.count(missing[1]),1)
-        self.assertEqual(set(requests),set(missing))
-
-    def test_parameter_timeout_names_missing_replies(self):
-        key = 'SERVO1_FUNCTION'
-        values = {name:0 for name in PARAMETERS if name != key}
-        with patch.object(self.mc,'_call',return_value=values), \
-             patch('time.monotonic',side_effect=[0,2]):
-            with self.assertRaisesRegex(TimeoutError,key):
-                self.mc.read_parameters(timeout=1)
 
     def test_armed_manual_orders_setup_and_disarms_on_success(self):
         with patch.object(self.mc,'set_manual') as manual, patch.object(self.mc,'arm') as arm, \

@@ -3,11 +3,12 @@ import io
 import threading
 import time
 from types import SimpleNamespace
+from control_fixtures import input_parameters, mission_geometry
 import unittest
 from unittest.mock import Mock, patch
 
 from pymavlink import mavutil
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from boats.bluerobotics.backend.mavlink.transport import MavlinkTransport
 from boats.bluerobotics.backend.mavlink.telemetry import VehicleTelemetry
 
@@ -15,11 +16,16 @@ from boats.bluerobotics.backend.mavlink.telemetry import VehicleTelemetry
 class LiveMissionControlTests(unittest.TestCase):
     def controller(self):
         with patch("boats.bluerobotics.backend.mavlink.transport.SessionRecorder"):
-            controller = VehicleController()
+            controller = Vehicle()
+            controller._control_parameters = input_parameters()
         controller.connected = True
         controller.master = SimpleNamespace(target_system=1, target_component=0)
         controller.autopilot_component = 1
         controller.waypoints = [{"lat": 25.75, "lon": -80.37}]
+        controller.mission_geometry = mission_geometry()
+        controller.lat, controller.lon = 25.75, -80.37
+        controller.fix_type = 3
+        controller._last_vehicle_heartbeat = controller._last_position_at = controller._last_fix_at = time.monotonic()
         controller.mission_uploaded = True
         return controller
 
@@ -96,7 +102,7 @@ class LiveMissionControlTests(unittest.TestCase):
                 controller.master.mode_mapping = lambda: {"MANUAL": 0, "AUTO": 10}
                 controller.mode_str = mode
                 controller.mission_started = mode == "AUTO"
-                controller._control_parameters = {"RC1_TRIM": (1490, 0), "RC3_TRIM": (1510, 0)}
+                controller._control_parameters = {**input_parameters(), "RC1_TRIM": (1490, time.monotonic()), "RC3_TRIM": (1510, time.monotonic())}
                 controller.emergency_stop()
                 deadline = time.monotonic() + 2
                 while controller._stop_in_progress and time.monotonic() < deadline:
@@ -137,7 +143,7 @@ class LiveMissionControlTests(unittest.TestCase):
 
     def test_vehicle_warning_is_exposed_to_operator(self):
         controller = self.controller()
-        message = SimpleNamespace(get_type=lambda: "STATUSTEXT", text=b"GCS Failsafe\x00", severity=4)
+        message = SimpleNamespace(get_type=lambda: "STATUSTEXT", get_srcSystem=lambda: 1, get_srcComponent=lambda: 1, text=b"GCS Failsafe\x00", severity=4)
         def receive(**kwargs):
             controller.running = False
             return message

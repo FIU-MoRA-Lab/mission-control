@@ -6,22 +6,22 @@ from unittest.mock import patch
 
 from pymavlink import mavutil
 
-from boats.bluerobotics.backend.control.motor_test import MotorTestAdapter
-from boats.bluerobotics.backend.control.planning import Waypoint
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.vehicle.actuation import SingleMotorActuator
+from boats.bluerobotics.backend.models import Waypoint
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 
 
 class IsolatedMotorTests(unittest.TestCase):
     def setUp(self):
         with patch('boats.bluerobotics.backend.mavlink.transport.SessionRecorder'):
-            self.c = VehicleController()
+            self.c = Vehicle()
         self.c.connected = True
         self.c.autopilot_type = mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
         self.c.vehicle_type = mavutil.mavlink.MAV_TYPE_SURFACE_BOAT
         self.c._confirmed_mode = 'MANUAL'
         self.c._last_vehicle_heartbeat = time.monotonic()
         self.c.master = SimpleNamespace(target_system=1, target_component=1)
-        self.adapter = MotorTestAdapter(self.c, 'live', Waypoint(0, 0), 0)
+        self.adapter = SingleMotorActuator(self.c, Waypoint(0, 0), 0)
         self.adapter.testing_without_gps = True
         self.send = patch.object(self.c.transport, 'send').start()
         self.addCleanup(patch.stopall)
@@ -70,7 +70,7 @@ class IsolatedMotorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'rejected'):
             self.adapter.state()
         self.c._motor_test_ack = None
-        with patch('boats.bluerobotics.backend.control.motor_test.time.monotonic', return_value=self.adapter.started_at+2.1):
+        with patch('boats.bluerobotics.backend.vehicle.actuation.time.monotonic', return_value=self.adapter.started_at+2.1):
             with self.assertRaisesRegex(ValueError, 'acknowledge'):
                 self.adapter.state()
 
@@ -95,7 +95,7 @@ class IsolatedMotorTests(unittest.TestCase):
         self.c._confirmed_armed = False
         with self.assertRaisesRegex(ValueError, 'disarmed'):
             self.adapter.state()
-        with patch('boats.bluerobotics.backend.control.motor_test.time.monotonic', return_value=self.adapter.deadline):
+        with patch('boats.bluerobotics.backend.vehicle.actuation.time.monotonic', return_value=self.adapter.deadline):
             with patch.object(self.c, 'check_vehicle_link', return_value=True):
                 self.adapter.state()
                 self.send.reset_mock()

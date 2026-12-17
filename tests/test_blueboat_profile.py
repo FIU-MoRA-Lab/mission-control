@@ -11,7 +11,7 @@ from backend.launch import main
 from boats.bluerobotics.profile import current_profile, load_profile
 from boats.bluerobotics import paths
 from boats.bluerobotics.backend.mavlink import network
-from boats.bluerobotics.backend.sdk.discovery import endpoint_path
+from boats.bluerobotics.paths import endpoint_path
 
 
 class BlueBoatProfileTests(unittest.TestCase):
@@ -69,11 +69,10 @@ class BlueBoatProfileTests(unittest.TestCase):
         env = dict(os.environ, MISSION_CONTROL_VEHICLE_PROFILE='blueboat')
         result = subprocess.run([sys.executable, '-c', '''
 from boats.bluerobotics.paths import BOAT_ROOT, CONFIG, data_directory
-from boats.bluerobotics.backend.controller.vehicle_control import SAVED_MISSION_FILE
 from boats.bluerobotics.profile import current_profile
-assert BOAT_ROOT.name == 'blueboat'
+assert BOAT_ROOT.name == 'bluerobotics'
+assert CONFIG == BOAT_ROOT / 'settings' / 'blueboat'
 assert data_directory().name == 'blueboat'
-assert SAVED_MISSION_FILE.parent == data_directory()
 assert (CONFIG / 'fiu_lake.geojson').is_file()
 assert current_profile().mavlink_connection == 'udpin:0.0.0.0:14550'
 '''], env=env, capture_output=True, text=True)

@@ -2,30 +2,32 @@
 from contextlib import contextmanager
 import time
 from types import SimpleNamespace
+from control_fixtures import input_parameters
 import unittest
 from unittest.mock import MagicMock, patch
 
 from boats.bluerobotics.backend.batch import discover, with_seconds, main
-from boats.bluerobotics.backend.controller.runtime import ControllerRuntime
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.application.runtime import ApplicationRuntime
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from boats.bluerobotics.paths import ROOT
 
 
 class TimedMotionTests(unittest.TestCase):
     def setUp(self):
         self.now = time.monotonic()
-        clock = patch("boats.bluerobotics.backend.control.service.time.monotonic", side_effect=lambda: self.now)
+        clock = patch("boats.bluerobotics.backend.execution.engine.time.monotonic", side_effect=lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
         with patch("boats.bluerobotics.backend.mavlink.transport.SessionRecorder"):
-            self.vehicle = VehicleController()
+            self.vehicle = Vehicle()
+            self.vehicle._control_parameters = input_parameters()
         self.vehicle.connected = True
         self.vehicle.mode_str = self.vehicle._confirmed_mode = "MANUAL"
         self.vehicle._last_vehicle_heartbeat = time.monotonic()
         self.vehicle.master = SimpleNamespace(target_system=1, target_component=1)
-        self.runtime = ControllerRuntime(self.vehicle, SimpleNamespace(last_error=None), inputs=False)
+        self.runtime = ApplicationRuntime(self.vehicle, SimpleNamespace(last_error=None), inputs=False)
         self.runtime.testing_without_gps = True
-        self.service = self.runtime.programmatic
+        self.service = self.runtime.execution
         self.transport = patch.object(self.vehicle.transport, "send")
         self.send = self.transport.start()
         self.addCleanup(self.transport.stop)
@@ -54,6 +56,7 @@ class TimedMotionTests(unittest.TestCase):
             def control(self):
                 test.now += .31
                 test.vehicle._last_vehicle_heartbeat = test.now
+                test.vehicle._control_parameters = input_parameters(test.now)
                 test.service.tick()
                 self.id = test.service.acquire({"mode": "live", "kind": "axes"})["id"]
                 try:
@@ -72,6 +75,7 @@ class TimedMotionTests(unittest.TestCase):
                 for fraction in (0, .25, .5, .75, 1):
                     test.now = test.service.profile_started + fraction * profile.duration
                     test.vehicle._last_vehicle_heartbeat = test.now
+                    test.vehicle._control_parameters = input_parameters(test.now)
                     test.service.tick()
                     test.assertTrue(test.service.busy)
                 test.assertTrue(test.service.owner["profile_complete"])

@@ -12,11 +12,11 @@ import sys
 import threading
 from platformdirs import user_cache_path
 from boats.bluerobotics.paths import ROOT, ASSETS, data_directory, log_directory
-from boats.bluerobotics.backend.controller.vehicle_control import VehicleController
+from boats.bluerobotics.backend.vehicle.vehicle import Vehicle
 from backend.mapping.tiles import RasterTiles
 from backend.bridge.http_server import make_server
-from boats.bluerobotics.backend.bridge.runtime import MissionBackend
-from boats.bluerobotics.backend.sdk.discovery import publish_endpoint
+from boats.bluerobotics.backend.application.workspace import MissionWorkspace
+from boats.bluerobotics.backend.bridge.discovery import publish_endpoint
 
 def main():
     parser = argparse.ArgumentParser()
@@ -28,11 +28,18 @@ def main():
     parser.add_argument("--mission-file")
     parser.add_argument("--fiu-root", type=Path, default=ASSETS/"fiu-basemap")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument('--fleet-config', type=Path)
+    parser.add_argument('--no-fleet', action='store_true')
+    parser.add_argument('--agent')
     args = parser.parse_args()
+    from backend.fleet.recording import configure_app
+    configure_app(args.agent or current_profile().name, config=args.fleet_config, disabled=args.no_fleet)
+    if args.agent:
+        os.environ['MISSION_CONTROL_AGENT_ID'] = args.agent
     protocol = sys.stdout
     sys.stdout = sys.stderr
     cache = Path(os.environ.get("MISSION_CONTROL_CACHE_DIR", user_cache_path("mission-control")))
-    controller = VehicleController(args.connection)
+    controller = Vehicle(args.connection)
     # Diagnostics exist independently of operator-requested recordings.
     diagnostic_log = data_directory() / "diagnostics" / Path(controller.recorder.output_path).with_suffix(".backend.log").name
     diagnostic_log.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +50,7 @@ def main():
     logging.getLogger("boats.bluerobotics").addHandler(handler)
     if args.mission_file and not controller.load_waypoints_file(args.mission_file):
         raise ValueError("Could not load initial mission")
-    backend = MissionBackend(controller, RasterTiles(args.fiu_root, cache), args.rerun_url,
+    backend = MissionWorkspace(controller, RasterTiles(args.fiu_root, cache), args.rerun_url,
                              demo=args.demo, cache=cache, inputs=not args.no_inputs)
     backend.execution_mode = args.execution_mode
     backend.testing_without_gps = args.no_gps_test
