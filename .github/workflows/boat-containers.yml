@@ -1,0 +1,67 @@
+name: Test boat containers
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boat-containers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose:
+    name: Validate ${{ matrix.boat }} compose profile
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - boat: blueboat
+            files: -f deploy/ros/compose.yaml -f deploy/ros/compose.blueboat.yaml
+          - boat: surveyor
+            files: -f deploy/ros/compose.yaml -f deploy/ros/compose.surveyor.yaml
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate compose configuration
+        env:
+          MAVLINK_BIND_IP: 127.0.0.1
+        run: >-
+          docker compose ${{ matrix.files }} config --quiet
+
+  build:
+    name: Build and smoke-test ${{ matrix.target }} image
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ros, recorder, pi, blueboat]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: Build image
+        run: >-
+          docker buildx build
+          --file deploy/ros/Dockerfile
+          --target ${{ matrix.target }}
+          --tag mission-control-${{ matrix.target }}:ci
+          --load .
+      - name: Smoke-test image imports
+        run: |
+          imports='import backend.ros'
+          if [[ "${{ matrix.target }}" == "pi" || "${{ matrix.target }}" == "blueboat" ]]; then
+            imports+='; import boats'
+          fi
+          docker run --rm --entrypoint /usr/bin/python3 \
+            mission-control-${{ matrix.target }}:ci \
+            -c "$imports"
+      - name: Check image metadata
+        run: docker image inspect mission-control-${{ matrix.target }}:ci --format '{{.Config.WorkingDir}}'
