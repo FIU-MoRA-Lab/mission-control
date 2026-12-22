@@ -1,6 +1,20 @@
 //! Rerun host setup and its loopback telemetry receiver; custom panels live in ui/.
 use rerun::external::{eframe, re_grpc_server, re_log_channel, re_viewer};
 
+pub(crate) fn in_process_telemetry()
+-> Result<(rerun::RecordingStream, re_log_channel::LogReceiver), Box<dyn std::error::Error>> {
+    let (sender, receiver) = re_log_channel::log_channel(re_log_channel::LogSource::Sdk);
+    let recording = rerun::RecordingStreamBuilder::new("mission-control-live").buffered()?;
+    recording.set_sink(Box::new(rerun::sink::CallbackSink::new(move |messages| {
+        for message in messages {
+            if sender.send(message.clone().into()).is_err() {
+                break;
+            }
+        }
+    })));
+    Ok((recording, receiver))
+}
+
 pub(crate) fn create(
     cc: &eframe::CreationContext<'_>,
     token: re_viewer::MainThreadToken,

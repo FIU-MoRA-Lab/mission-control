@@ -38,3 +38,10 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(code, 1)
         network.assert_called_once_with()
         viewer.assert_not_called()
+
+    def test_ros_mode_delegates_without_consuming_sdk_script_flags(self):
+        args = ["--boat", "bench", "run", "motion.py", "--boat", "boat_a"]
+        with patch("sys.argv", ["mission-control", "--transport", "ros", *args]), \
+             patch("backend.ros.client.main", return_value=0) as ros:
+            self.assertEqual(main(), 0)
+            ros.assert_called_once_with(args)

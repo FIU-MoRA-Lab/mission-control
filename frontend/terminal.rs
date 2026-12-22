@@ -169,21 +169,26 @@ impl TerminalPane {
 
     fn start(&mut self, ctx: &egui::Context, boat: &str) -> Result<(), String> {
         let ready = self.ready.as_ref().ok_or("Waiting for the backend…")?;
-        let port = ready["port"].as_u64().ok_or("Backend port unavailable")?;
-        let token = ready["token"].as_str().ok_or("Backend token unavailable")?;
-        let mut descriptor = tempfile::Builder::new()
-            .prefix("mission-control-terminal-")
-            .suffix(".json")
-            .tempfile()
+        let descriptor = if ready["transport"] == "ros" {
+            None
+        } else {
+            let port = ready["port"].as_u64().ok_or("Backend port unavailable")?;
+            let token = ready["token"].as_str().ok_or("Backend token unavailable")?;
+            let mut descriptor = tempfile::Builder::new()
+                .prefix("mission-control-terminal-")
+                .suffix(".json")
+                .tempfile()
+                .map_err(|e| e.to_string())?;
+            serde_json::to_writer(
+                descriptor.as_file_mut(),
+                &json!({
+                    "url": format!("http://127.0.0.1:{port}"), "token": token,
+                    "boat": boat, "api_version": 1,
+                }),
+            )
             .map_err(|e| e.to_string())?;
-        serde_json::to_writer(
-            descriptor.as_file_mut(),
-            &json!({
-                "url": format!("http://127.0.0.1:{port}"), "token": token,
-                "boat": boat, "api_version": 1,
-            }),
-        )
-        .map_err(|e| e.to_string())?;
+            Some(descriptor)
+        };
         let root = std::env::var_os("MISSION_CONTROL_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -192,7 +197,7 @@ impl TerminalPane {
                     .unwrap()
                     .to_owned()
             });
-        let environment = shell_environment(&root, boat, descriptor.path())?;
+        let environment = shell_environment(&root, boat, descriptor.as_ref().map(|file| file.path()))?;
         #[cfg(unix)]
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
         #[cfg(windows)]
@@ -212,7 +217,7 @@ impl TerminalPane {
         .map_err(|e| format!("Could not start terminal: {e}"))?;
         self.backend = Some(backend);
         self.events = Some(events);
-        self.descriptor = Some(descriptor);
+        self.descriptor = descriptor;
         self.exited = false;
         self.error = None;
         self.focus_next = true;
@@ -299,7 +304,7 @@ impl TerminalPane {
 fn shell_environment(
     root: &std::path::Path,
     boat: &str,
-    descriptor: &std::path::Path,
+    descriptor: Option<&std::path::Path>,
 ) -> Result<HashMap<String, String>, String> {
     let python = std::env::var_os("MISSION_CONTROL_PYTHON")
         .map(PathBuf::from)
@@ -326,7 +331,7 @@ fn shell_environment(
             .map(|s| s.to_string_lossy().into_owned())
             .map_err(|e| e.to_string())
     };
-    Ok(HashMap::from([
+    let mut environment = HashMap::from([
         ("PATH".into(), join(&paths)?),
         ("PYTHONPATH".into(), join(&imports)?),
         ("MISSION_CONTROL_BOAT".into(), boat.into()),
@@ -339,7 +344,10 @@ fn shell_environment(
             }
             .into(),
         ),
-        (
+        ("TERM".into(), "xterm-256color".into()),
+    ]);
+    if let Some(descriptor) = descriptor {
+        environment.insert(
             if boat == "surveyor" {
                 "SURVEYOR_ENDPOINT_FILE"
             } else {
@@ -347,9 +355,16 @@ fn shell_environment(
             }
             .into(),
             descriptor.to_string_lossy().into_owned(),
-        ),
-        ("TERM".into(), "xterm-256color".into()),
-    ]))
+        );
+    } else {
+        for key in ["MISSION_CONTROL_ZENOH_ENDPOINT", "MISSION_CONTROL_ROS_NAMESPACE",
+                    "MISSION_CONTROL_ROS_PYTHON"] {
+            if let Ok(value) = std::env::var(key) {
+                environment.insert(key.into(), value);
+            }
+        }
+    }
+    Ok(environment)
 }
 
 /// Keyboard events must reach the terminal before the viewer's shortcuts.

@@ -77,18 +77,21 @@ class MissionWorkspace(ApplicationRuntime):
         self._started_at = time.monotonic()
         self._started_wall_at = time.time()
         self.vehicle.recorder.open(defer_files=True)
-        if self.demo:
-            # Read joystick input locally without a vehicle transport or network setup.
-            self.vehicle.lat, self.vehicle.lon = self.geometry._lake_outline[0]
-            self.vehicle.mode_str = "DEMO"
-            if self.gamepad:
-                self.gamepad.start()
-            self.streamer.start()
-            self.worker.start()
-        else:
-            super().start()
+        self._start_controller()
         self._telemetry_worker.start()
         self.sensors.start()
+
+    def _start_controller(self):
+        if self.demo:
+            self.start_simulation()
+        else:
+            super().start()
+
+    def _controller_state(self, refresh_ui):
+        return super().state(refresh_ui=refresh_ui)
+
+    def _controller_command(self, action, data):
+        return super().command(action, data)
 
     def _log_loop(self):
         while not self._stop.wait(.1):
@@ -106,7 +109,7 @@ class MissionWorkspace(ApplicationRuntime):
                     except queue.Empty: break
                     self._observe_record(record)
                 # Recording needs controller values, not the UI schema/catalog.
-                snapshot = super().state(refresh_ui=False)
+                snapshot = self._controller_state(False)
                 with self._telemetry_lock:
                     self.telemetry.state(snapshot, time.monotonic()-self._started_at)
             except Exception as exc:
@@ -122,7 +125,7 @@ class MissionWorkspace(ApplicationRuntime):
             catalog = self._cached_catalog
         archive_error = getattr(self.vehicle.recorder, '_archive_error', None)
         archive_error = archive_error if isinstance(archive_error, str) else ''
-        return super().state(refresh_ui=refresh_ui) | {"fleet_archive": {"enabled": self._fleet_feed is not None, "after": self._fleet_feed.after if self._fleet_feed else None, "error": self._fleet_error or archive_error}, "viewer_attached": self.rerun_url is not None, "demo": self.demo, "sensors": self.sensors.state(), "live_recording": str(self.live_recording), "live_recording_id": self.telemetry.stream.disk.get_recording_id(), "recording_active": str(self.telemetry.stream.active_path), "recording_status": "recording" if self.vehicle.recorder.recording else ("saved" if self.vehicle.recorder._closed or self.vehicle.recorder._files_saved else "paused"), "session_directory": str(self.live_recording.parent), "sensor_topics": topics, "field_catalog": catalog, "chart_presets": chart_presets(catalog)}
+        return self._controller_state(refresh_ui) | {"fleet_archive": {"enabled": self._fleet_feed is not None, "after": self._fleet_feed.after if self._fleet_feed else None, "error": self._fleet_error or archive_error}, "viewer_attached": self.rerun_url is not None, "demo": self.demo, "sensors": self.sensors.state(), "live_recording": str(self.live_recording), "live_recording_id": self.telemetry.stream.disk.get_recording_id(), "recording_active": str(self.telemetry.stream.active_path), "recording_status": "recording" if self.vehicle.recorder.recording else ("saved" if self.vehicle.recorder._closed or self.vehicle.recorder._files_saved else "paused"), "session_directory": str(self.live_recording.parent), "sensor_topics": topics, "field_catalog": catalog, "chart_presets": chart_presets(catalog)}
 
     def command(self, action, data):
         if action == "recording_control":
@@ -226,21 +229,6 @@ class MissionWorkspace(ApplicationRuntime):
                     with self._telemetry_lock:
                         self.telemetry.stream.send_blueprint(layout)
             return {"ok": True}
-        if action == "mode":
-            mode = data.get("mode")
-            if getattr(self,"testing_without_gps",False) and mode == "AUTO":
-                raise ValueError("AUTO mode is disabled in no-GPS motor test mode")
-            if mode not in {"MANUAL", "HOLD", "AUTO"}:
-                raise ValueError("Unsupported mode")
-            with self._commands:
-                if self._closing:
-                    raise ValueError("Ground station is shutting down")
-                self.execution.takeover("Operator mode change")
-                self.manual.active = False
-                self.manual.zero()
-                if not self.vehicle.set_mode(mode):
-                    raise ValueError(f"Could not select {mode}")
-            return {"ok": True}
         if action in {"load_mcap", "load_recording"}:
             self.prepare_quit()  # Pause teleop before opening a replay.
             if not self._replay_lock.acquire(blocking=False):
@@ -298,7 +286,7 @@ class MissionWorkspace(ApplicationRuntime):
                 return result
             finally:
                 self._replay_lock.release()
-        return super().command(action, data)
+        return self._controller_command(action, data)
 
     def close(self):
         self.sensors.close()
@@ -311,7 +299,7 @@ class MissionWorkspace(ApplicationRuntime):
             self._stop.set()
             if self._telemetry_worker.is_alive():
                 self._telemetry_worker.join(timeout=2)
-            if self._fleet_feed:
+            if getattr(self, "_fleet_feed", None):
                 self._fleet_feed.close()
                 self._fleet_feed = None
             with self._telemetry_lock:

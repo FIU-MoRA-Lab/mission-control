@@ -1,0 +1,27 @@
+services:
+  blueboat:
+    image: mission-control-ros-blueboat:local
+    build:
+      context: ../..
+      dockerfile: deploy/ros/Dockerfile
+      target: blueboat
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${ZENOH_BIND_IP:-127.0.0.1}:${ZENOH_PORT:-17447}:7447"
+      - "${MAVLINK_BIND_IP:?Set the companion IP}:${MAVLINK_PORT:-14550}:14550/udp"
+    environment:
+      ZENOH_CONFIG_OVERRIDE: 'connect/endpoints=${ZENOH_PEERS:-[]};connect/timeout_ms=100;connect/exit_on_failure=false'
+      ZENOH_ROUTER_CHECK_ATTEMPTS: "-1"
+      MISSION_CONTROL_ROS_SOURCE: mavlink
+      MISSION_CONTROL_ONBOARD_ZENOH: tcp/127.0.0.1:7448
+      MISSION_CONTROL_DATA_DIR: /data
+      MISSION_CONTROL_ROS_NAMESPACE: /blueboat
+      MISSION_CONTROL_VEHICLE_PROFILE: blueboat
+      MISSION_CONTROL_ENABLE_MOTION: "${ENABLE_MOTION:-0}"
+      MISSION_CONTROL_ROS_TOPICS: /config/topics.json
+      MISSION_CONTROL_BAG_SEGMENT_SECONDS: ${BAG_SEGMENT_SECONDS:-60}
+    volumes:
+      - "${BOAT_DATA:-../../state/ros-blueboat}:/data"
+      - "${ROS_TOPICS_FILE:-./topics.json}:/config/topics.json:ro"

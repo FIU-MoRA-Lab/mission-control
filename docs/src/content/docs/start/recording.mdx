@@ -1,0 +1,51 @@
+---
+title: ROS recording and sharing
+description: Copy an MCAP file, choose sensor topics and keep recent readings onboard.
+---
+
+## Download BlueBoat telemetry
+
+With ROS, BlueBoat automatically records the MAVLink messages Mission Control receives and sends. Live telemetry, including GPS and readings carried inside MAVLink, still goes to the ground station. Recording continues when the viewer disconnects.
+
+Select **Download recordings** to close the current segment and copy new MCAP files to `logs/blueboat/onboard/` on your computer. Mission Control verifies each file by SHA-256 and skips verified copies on later downloads. The originals stay on the boat. Open a downloaded file under **Recordings & layers**.
+
+The recorder normally closes a segment every minute. It uses the boat’s UTC clock for filenames and saves files in `/var/lib/mission-control/blueboat/mavlink/` (`/data/mavlink/` inside the container). Below 2 GiB free, capture pauses and messages are lost until space is available. Monitor storage and make verified backups before clearing space.
+
+## Find manual ROS recordings
+
+**Record** and **Pause & Save** control a separate ROS bag session. They leave automatic telemetry capture running. Separate sensor topics stay onboard by default. **Download recordings** copies only MAVLink files and excludes ROS bags and sensor history.
+
+When you use [ROS](../ros/), the SDK prints a path inside the boat’s recorder container. For example, `/data/bags/abc123` corresponds to `/var/lib/mission-control/heron/bags/abc123` on a new Heron installation. Each run has its own folder with a name file and one or more rosbag segments.
+
+Copy a completed run to your laptop, replacing `abc123` with the actual folder name.
+
+```sh
+scp -r operator@192.168.2.30:/var/lib/mission-control/heron/bags/abc123 .
+```
+
+Open a segment’s `.mcap` file in Rerun. When you use the window’s **Record** and **Pause & Save** buttons, the segments go directly under `bags/`. Only one manual session can run at a time. If a script loses its connection during recording, reconnect and use **Pause & Save** to close the active segment.
+
+## Choose what to save or share
+
+The default setup sends GPS to shore and saves GPS in each recording. To add another sensor, connect its ROS driver to the private onboard router on port 7448. Run the driver in the router container’s network namespace and publish under the boat name, for example `/heron/sensors/temperature`.
+
+Edit `deploy/ros/topics.json` on your ground station. Add the following entry alongside `telemetry/fix` inside `topics`, separated by a comma. This example saves temperature during recordings and retains 600 recent readings onboard. Leave all three sharing flags off unless you explicitly want to share that topic.
+
+```json
+"sensors/temperature": {
+  "type": "sensor_msgs/msg/Temperature",
+  "bag": true,
+  "record": true,
+  "retain_samples": 600,
+  "latest": false,
+  "history": false,
+  "live": false
+}
+```
+
+- `bag` chooses what goes into MCAP while recording.
+- `record` keeps a rolling history in SQLite, even while recording is paused.
+- `latest` and `history` let other computers request the newest reading or retained samples.
+- `live` sends each new reading to subscribers. GPS always stays live.
+
+Run `uv run mission-control --boat heron deploy` to apply your changes. For a different set of sensors on each boat, use `--topics path/to/topics.json`. Mission Control remembers that file for the next update.

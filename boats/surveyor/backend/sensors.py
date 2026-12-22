@@ -1,14 +1,12 @@
 """HTTP sensor endpoints; no onboard installation or service startup side effects."""
-from importlib.resources import files
 import json
 import math
 import time
 
 import requests
 
+from .exo2_parameters import PARAMETERS
 from .searobotics.network import SurveyorEndpoints
-
-PARAMETERS = json.loads(files("boats.surveyor.backend").joinpath("exo2_parameters.json").read_text())
 
 
 def response_chunks(response, *, stop=None):

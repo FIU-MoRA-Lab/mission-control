@@ -78,7 +78,9 @@ impl MissionControl {
                         != Some(db.recording_id().to_string().as_str())
             });
         let code = self.state["sdk"]["control"]["status"] == "active";
-        let live = self.ready && self.flag("connected");
+        let simulated_ros = self.flag("ros_telemetry") && self.flag("demo");
+        let ros = self.flag("ros_telemetry");
+        let live = self.ready && self.state_error.is_none() && (self.flag("connected") || ros);
         let value = |name: &str, precision: usize, unit: &str| {
             if live {
                 self.state[name]
@@ -147,20 +149,31 @@ impl MissionControl {
                     "Viewing the live recording."
                 });
             ui.separator();
+            if live && ros && !simulated_ros && !self.flag("connected") {
+                ui.colored_label(AMBER, "Last reported");
+            }
             ui.label("Speed");
             ui.monospace(value("speed", 1, " m/s"));
             ui.separator();
             ui.label("Heading");
             ui.monospace(value("heading", 0, "°"));
             ui.separator();
-            let gps = live && if self.is_surveyor() {
+            let gps = live && if ros && !self.is_surveyor() {
+                self.state["lat"].is_number() && self.state["lon"].is_number()
+            } else if self.is_surveyor() {
                 self.flag("gps_position_available")
             } else {
                 self.number("fix") >= 2.0
             };
             ui.colored_label(
                 if gps { GREEN } else { AMBER },
-                if gps { "GPS" } else { "GPS unavailable" },
+                if gps && simulated_ros {
+                    "Simulated GPS"
+                } else if gps {
+                    "GPS"
+                } else {
+                    "GPS unavailable"
+                },
             );
             if gps {
                 ui.monospace(format!(
@@ -169,11 +182,13 @@ impl MissionControl {
                     self.number("lon")
                 ));
             }
-            ui.label(format!(
-                "Fix {} · {} satellites",
-                value("fix", 0, ""),
-                value("satellites", 0, "")
-            ));
+            if !simulated_ros {
+                ui.label(format!(
+                    "Fix {} · {} satellites",
+                    value("fix", 0, ""),
+                    value("satellites", 0, "")
+                ));
+            }
             ui.separator();
             if self.is_surveyor() {
                 ui.label(format!("Battery {}", value("battery_pct", 0, "%")))
@@ -253,6 +268,18 @@ impl MissionControl {
                 .show(ui, |ui| self.surveyor_controls(ui));
             return;
         }
+        if self.flag("ros_telemetry") && self.state["commands_enabled"] == false {
+            if self.ready && self.state_error.is_none() {
+                ui.colored_label(GREEN, "ROS connected · read only");
+                if let Some(status) = self.state["status"].as_str() {
+                    ui.label(status);
+                }
+            } else {
+                ui.colored_label(RED, "ROS unavailable");
+            }
+            ui.label("Motion commands disabled");
+            return;
+        }
         let mode = self.state["mode"].as_str().unwrap_or("STARTING").to_owned();
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
@@ -314,7 +341,28 @@ impl MissionControl {
 
     pub(crate) fn controls(&mut self, ui: &mut egui::Ui) {
         ui.heading("Joystick");
-        ui.add_enabled_ui(self.ready, |ui| {
+        let connected = self.joystick["connected"].as_bool() == Some(true);
+        let calibrating = self.joystick["calibration"]["pending"].as_bool() == Some(true);
+        let relay_error = self.state["joystick_relay_error"].as_str().unwrap_or("");
+        let blocked = if self.flag("emergency_stopped") {
+            Some("Kill switch engaged · joystick control blocked")
+        } else if self.state["commands_enabled"] == false {
+            Some("Read-only connection")
+        } else if self.state_error.is_some() || !self.ready {
+            Some("Waiting for vehicle state")
+        } else if !relay_error.is_empty() {
+            Some(relay_error)
+        } else if self.ros_transport && connected && !self.flag("demo")
+            && self.state["manual"]["joystick_connected"] != true {
+            Some("Waiting for the boat to receive joystick input")
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
+            ui.colored_label(AMBER, reason);
+        }
+        let can_enable = connected && !calibrating && blocked.is_none();
+        ui.add_enabled_ui(self.manual || can_enable, |ui| {
             let manual_toggle = ui
                 .scope(|ui| {
                     if self.manual {
@@ -342,11 +390,10 @@ impl MissionControl {
                 }
             }
         });
-        let connected = self.joystick["connected"].as_bool() == Some(true);
         ui.colored_label(
             if connected { GREEN } else { AMBER },
             if connected {
-                "Connected"
+                "Controller detected locally"
             } else {
                 "No joystick input"
             },
@@ -357,7 +404,6 @@ impl MissionControl {
         {
             ui.colored_label(AMBER, error);
         }
-        let calibrating = self.joystick["calibration"]["pending"].as_bool() == Some(true);
         if ui
             .add_enabled(
                 connected && !calibrating,

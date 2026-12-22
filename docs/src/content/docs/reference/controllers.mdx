@@ -1,0 +1,84 @@
+---
+title: Controller APIs
+description: Hardware-specific commands and the Python implementations behind the shared motion API.
+---
+
+import SdkMethods from '../../../components/SdkMethods.astro';
+
+Most scripts only need the [shared motion commands](../../sdk/motion/). Use this page when you want a feature specific to a controller, such as turning a BlueBoat in place or uploading a Surveyor route without starting it.
+
+## Which command should I use?
+
+| What you want to do | Where to look |
+| --- | --- |
+| Run the same script on every boat | [Shared Python API](../sdk/) |
+| Drive the left and right thrusters independently | [Left and right commands for all boats](../../sdk/motion/#control-each-thruster) |
+| Keep a motor input steady for a precise time on Heron or BlueBoat | [Timed pulse](#drive-pulse) |
+| Ask Surveyor to hold its position | [Station keeping](#drive-set-station-keep-mode) |
+| Send a route now and start it later | [Upload a Surveyor route](#drive-upload-route) |
+| Change a point without moving the boat | [Edit the map](#mc-routes-move) |
+
+## What does native mean?
+
+`mc` is the connection your script opens. `drive` is the control you get inside `with mc.control() as drive:`. Adding `.native` gives you direct access to that boat’s Python client.
+
+For example, `drive.hold()` works on all three boats. On Heron and BlueBoat, `drive.native.pulse()` lets the computer controlling the boat time the input. **A pulse can continue until its deadline if the script disconnects.**
+
+## Command timing
+
+For a single timed motor input on Heron or BlueBoat, you can also call [`mc.native.run_thruster("left", throttle_pct=10, duration_s=1)`](#mc-run-thruster) or substitute `"right"`. Call it outside the control block because it takes control itself. This helper uses percentages. Its `10` corresponds to `0.10` in the [shared thruster commands](../../sdk/motion/#control-each-thruster).
+
+If you send a single input with `drive.set()`, your script needs to keep sending updates. For a fixed duration, [use hold()](../../sdk/motion/#hold-a-fixed-input) and the SDK sends those updates for you.
+
+- **Heron and BlueBoat** let a single input expire after 0.25 seconds by default. Set `valid_for_s` between 0.05 and 1 second to change that.
+- **Surveyor** gives your script control for a limited time. Before `drive.native.lease_s` seconds pass, send another input or call `drive.native.renew()`. Checking the boat’s position won’t extend that time.
+
+## Waypoint settings
+
+For the same route script on every boat, [set up the boat first](../../sdk/routes/) and call `drive.follow_waypoints(points)`.
+
+**Heron and BlueBoat** follow the points in MANUAL mode. They aim for 1 m/s by default. To change that speed, pass `speed_mps` between 0.1 and 2.
+
+**Surveyor** needs a recovery point and a thrust setting. Set both on the map before starting. If you pass `recovery_point` in Python instead, the default is 20% thrust. You can set `throttle_pct` to a whole number from 1 to 100. The route timer starts after upload.
+
+## Turn to a heading
+
+On Heron and BlueBoat, this command turns the boat toward east. It requests zero forward thrust, so the boat can still drift. Run it only when you’re ready for [live movement](../../sdk/motion/#acquire-control).
+
+```python
+drive.native.turn_to(heading_deg=90, tolerance_deg=3, timeout_s=60)
+```
+
+The call finishes when the boat points within 3° of east. If it takes longer than 60 seconds, Python raises an exception. Surveyor’s [heading command](#drive-set-heading-mode) takes both a magnetic heading and a thrust setting.
+
+## Client methods
+
+Open a row to see the arguments and Python code. For example, the entry for `mc.sensors()` describes the call `mc.native.sensors()`. The boat label tells you where a method is available. Some features, such as the Surveyor camera, require a Direct connection.
+
+<SdkMethods group="NativeMissionControl" />
+
+## Movement methods
+
+<SdkMethods group="NativeControl" />
+
+## Map methods
+
+<SdkMethods group="NativeRoutes" />
+
+## Direct recordings and runs
+
+Heron and BlueBoat return a `Run` for Direct recordings. Use these methods to check progress or cancel a run.
+
+<SdkMethods group="NativeRun" />
+
+## Surveyor missions
+
+When you call `mission = drive.native.upload_route(route)`, you get an object for checking, starting or cancelling that mission.
+
+<SdkMethods group="NativeMission" />
+
+## ROS recorder implementation
+
+Use [mc.record](../sdk/#mc-record) in your script. The function below shows how the boat starts and saves a recording. Use `run.directory` to find the files [on the boat](../../start/recording/).
+
+<SdkMethods group="recording" />

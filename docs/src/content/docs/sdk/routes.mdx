@@ -1,0 +1,64 @@
+---
+title: Follow waypoints
+description: Prepare a route and run it on any supported boat.
+---
+
+import SdkMethods from '../../../components/SdkMethods.astro';
+
+A waypoint is a spot on the map. A route is a list of those spots in the order you want to visit them. You can read and edit that list before you take control of the boat.
+
+## Edit the map draft
+
+Place a few points on the map. Inside your [connection block](../overview/#save-your-first-script), print them in order.
+
+```python
+points = mc.routes.get()
+for index, point in enumerate(points):
+    print(index, point.lat, point.lon)
+```
+
+The first point is number `0`. To change it, call `mc.routes.move(0, point)` with a new `Waypoint(latitude, longitude)` in decimal degrees. To replace the whole list, use `mc.routes.set(points)`. These [map edits](../../reference/sdk/#route-editing) leave the boat stationary.
+
+## Run a route
+
+:::caution[Calling this function moves the boat]
+Check every point and the path between points on the map. Complete the checks for [Heron or BlueBoat](../../boats/bluerobotics/#before-you-drive) or [Surveyor](../../boats/surveyor/#before-you-drive), including any recovery point the boat needs.
+:::
+
+This function records the trip and returns the recording folder. Defining it alone sends no commands.
+
+```python
+from backend.sdk import MissionControl
+
+def run_route(points):
+    with MissionControl.connect(mode="live") as mc:
+        with mc.record("survey") as run:
+            with mc.control() as drive:
+                drive.follow_waypoints(points, arrival_radius_m=2, timeout_s=180)
+        return run.directory
+```
+
+Once you’ve checked the route, call `run_route(points)` with the points you reviewed. To visit just the first point, replace the `drive.follow_waypoints(...)` line with `drive.go_to(points[0])`.
+
+## Choose the arrival radius and timeout
+
+The example counts a point as reached when the boat comes within two metres. You can change that distance and the total time allowed for the trip.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `destination` or `waypoints` | Required | One waypoint for `go_to`, or an ordered list of 1–256 points for `follow_waypoints`. |
+| `arrival_radius_m` | 1 metre | How close the boat must get for a point to count as reached. All three accept 0.5–5 metres. |
+| `timeout_s` | 180 seconds | Time allowed for the entire route. All three accept 1–600 seconds. |
+
+For example, a three-point route with `timeout_s=180` has three minutes for all three points combined. Reaching the last point does not guarantee the boat will stay there.
+
+## Read the result
+
+Both commands wait for the trip to finish. To check the result, save the return value as `result` and read `result["motion_status"]`. A successful trip returns `"completed"`. A failed trip raises an exception.
+
+For an identical script, let the boat handle its own route speed or thrust. Use [drive.move()](../motion/#move-at-a-speed-and-heading) for a timed speed request in metres per second. See [controller settings](../../reference/controllers/#waypoint-settings) for how each boat navigates.
+
+<SdkMethods group="Control" method="drive.go_to" />
+<SdkMethods group="Control" method="drive.follow_waypoints" />
+
+See [Heron and BlueBoat](../bluerobotics/) and [Surveyor](../surveyor/) for each controller’s setup and additional options.

@@ -50,7 +50,11 @@ def main():
     logging.getLogger("boats.bluerobotics").addHandler(handler)
     if args.mission_file and not controller.load_waypoints_file(args.mission_file):
         raise ValueError("Could not load initial mission")
-    backend = MissionWorkspace(controller, RasterTiles(args.fiu_root, cache), args.rerun_url,
+    workspace = MissionWorkspace
+    if os.environ.get("MISSION_CONTROL_TRANSPORT") == "ros":
+        from backend.ros.workspace import RosWorkspace
+        workspace = RosWorkspace
+    backend = workspace(controller, RasterTiles(args.fiu_root, cache), args.rerun_url,
                              demo=args.demo, cache=cache, inputs=not args.no_inputs)
     backend.execution_mode = args.execution_mode
     backend.testing_without_gps = args.no_gps_test

@@ -17,7 +17,8 @@ def parameter(values, name, now):
 
 def steering_type(values, now):
     value = parameter(values, "PILOT_STEER_TYPE", now)
-    if value not in (0, 1):
+    # Type 3 uses separate steering and throttle. Rover handles reverse steering.
+    if value not in (0, 1, 3):
         raise ValueError("Unsupported PILOT_STEER_TYPE")
     return value
 

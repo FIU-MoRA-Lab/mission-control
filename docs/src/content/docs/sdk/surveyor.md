@@ -3,20 +3,30 @@ title: Surveyor SDK
 description: Observe Surveyor sensors, manage control leases and upload routes.
 ---
 
-## Inspect telemetry
+Use this page to check Surveyor’s sensors, drive on a magnetic heading or upload a route separately from starting it. For a script that also runs on Heron and BlueBoat, see [Control and motion](../motion/).
 
-Launch `uv run mission-control --boat surveyor` or use `uv run python -m boats.surveyor.backend.bridge` for a standalone backend with vehicle commands disabled by default. Run this script in a second shell.
+## Check the sensors
+
+Open Surveyor with `uv run mission-control --boat surveyor`. Save this example as `sensors.py` in the Mission Control folder. From a second terminal, run `uv run mission-control --transport direct --boat surveyor run sensors.py`.
 
 ```python
 from backend.sdk import MissionControl
 
-with MissionControl.connect(boat="surveyor") as mc:
-    print(mc.navigation())
-    for name, sensor in mc.sensors().items():
+with MissionControl.connect() as mc:
+    print("GPS ready", mc.state()["gps_ready"])
+    for name, sensor in mc.native.sensors().items():
         print(name, sensor["status"])
 ```
 
-`mc.state()` uses direct GPS on port 8200. If it goes stale, check `gps_ready`. Use `mc.state(gps_source="operator")` to explicitly inspect operator GPS. The cached sensor service covers camera, LiDAR and EXO2. `mc.camera_frame()` returns a fresh JPEG with `acquired_ns` and `sequence` or raises an error when unavailable.
+The script reads the most recent reports from the camera, LiDAR and EXO2. It never takes control. If you need a separate observer with commands disabled, run `uv run python -m boats.surveyor.backend.bridge` instead of opening the window.
+
+| If you need to… | Try this inside the connection block |
+| --- | --- |
+| Check when GPS readings arrived | `mc.native.navigation()` |
+| Compare the GPS on port 8200 with the operator’s position | Compare `mc.state()` with `mc.state(gps_source="operator")` |
+| Get a camera image over Direct | `frame = mc.native.camera_frame()` gives you `frame.jpeg`, `frame.acquired_ns` and `frame.sequence` |
+
+If `gps_ready` is false, check the GPS feed before driving. The SDK keeps the two position sources separate. If the camera has no recent image, `camera_frame()` raises an error.
 
 ## Record a live movement
 
@@ -27,22 +37,41 @@ This example requests real motion from a command-enabled Surveyor. Check the hea
 ```python
 from backend.sdk import MissionControl
 
-with MissionControl.connect(boat="surveyor") as mc:
-    with mc.recording_batch("heading-test"):
-        with mc.control(label="heading-test") as drive:
-            drive.move(heading_deg=90, speed_knots=1.0, duration_s=3)
+with MissionControl.connect(boat="surveyor", mode="live") as mc:
+    with mc.record("heading-test"):
+        with mc.control() as drive:
+            drive.move(heading_deg=90, speed_mps=0.5, duration_s=3)
 ```
 
-The controller needs fresh GPS for speed mode. To hold heading with fixed thrust, replace `speed_knots` with `thrust_pct=20`. Use integer magnetic headings and integer percentages. For direct thrust, use `drive.hold(3, thrust_pct=20, thrust_diff_pct=0)`.
+This requests a magnetic heading of 90° and a speed of 0.5 metres per second for three seconds. The SDK converts the speed to knots. Speed control requires a recent GPS reading.
 
-`move` and `hold` refresh at 20 Hz by default and request standby afterward. For individual `drive.set(...)` calls, send another target or call `drive.renew()` before `drive.lease_s` elapses. There is no background heartbeat. `drive.stop()` requests standby while retaining ownership. `mc.stop()` revokes ownership and latches the global stop.
+## Choose speed or thrust
+
+For a speed target, use `speed_mps`. To work in knots or set thrust directly, use `drive.native.move()` with `speed_knots` or `thrust_pct`. Pick one of the three and give the heading in whole degrees.
+
+By default, `move()` and `hold()` send updates 20 times a second and request standby when finished. If you use `set()`, [your script must keep control active](../../reference/controllers/#command-timing).
 
 ## Upload and start a route
 
-For a blocking movement, call `drive.go_to(point, recovery_point=recovery)` or `drive.follow_waypoints(points, recovery_point=recovery, throttle_pct=20)` inside the control context. Use `Waypoint(lat, lon)` from `backend.sdk` for both destinations and recovery. These calls wait for transmission before starting and renew the lease until the mission finishes.
+For a normal trip, set the recovery point and thrust on the map and use [the shared waypoint script](../routes/). If you need to check the upload before starting the boat, split those operations.
 
-Use the native mission handle when you need to upload, inspect, and start separately.
+Load the route before taking control. The JSON file needs 1–256 waypoints and a recovery point.
 
-Load `Route.from_file("route.json")` using `Route` from the Surveyor SDK. Include 1–256 waypoints and a recovery point. CSV files need latitude and longitude columns and a separate `recovery_point=Waypoint(latitude, longitude)` argument. GeoJSON coordinates use longitude first.
+```python
+from boats.surveyor.backend.sdk import Route
 
-Inside the control context, call `mission = drive.upload_route(route)` and `mission.wait_until_uploaded()`. Upload completion means the sender finished transmitting. The controller supplies no verified upload acknowledgement. Start motion separately with `mission.start()` and use `mission.wait_until_finished()` to renew control while waiting. Completion is estimated from GPS proximity. Use `mission.cancel()` to cancel.
+route = Route.from_file("route.json")
+```
+
+CSV files need latitude and longitude columns and a separate `recovery_point` argument. GeoJSON stores longitude first.
+
+Inside `with mc.control() as drive:`, send the file and wait for transmission to finish.
+
+```python
+mission = drive.native.upload_route(route)
+mission.wait_until_uploaded()
+```
+
+**Upload completion only tells you that the sender finished.** Surveyor sends no confirmation that it received the full route.
+
+When ready to move, call `mission.start()` in the same control block, followed by `mission.wait_until_finished()`. The SDK keeps control active while waiting and estimates arrival from GPS. To request cancellation, call `mission.cancel()`. See the [mission methods](../../reference/controllers/#surveyor-missions) for timeouts and return values.

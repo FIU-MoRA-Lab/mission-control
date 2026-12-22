@@ -1,13 +1,25 @@
 """BPv7 corruption and archive-before-delete boundary tests."""
+from io import BytesIO
 import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 from backend.fleet import bpv7
-from backend.fleet.dtn import DtnNode
+from backend.fleet.dtn import DtnNode, _drain_daemon_log
 from backend.fleet.store import Store
 
 class DtnTest(unittest.TestCase):
+    def test_daemon_log_caps_legacy_and_continued_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dtnd.log"
+            path.write_bytes(b"old " * 10 + b"old tail")
+            _drain_daemon_log(BytesIO(b""), path, limit=8)
+            self.assertEqual(path.read_bytes(), b"old tail")
+
+            _drain_daemon_log(BytesIO(b"first...second..third..."), path, limit=8)
+            self.assertEqual(path.read_bytes(), b"third...")
+            self.assertEqual(path.with_suffix(".log.1").read_bytes(), b"second..")
+
     def test_crc_and_corruption(self):
         self.assertEqual(bpv7.crc32c(b'123456789').hex(), 'e3069283')
         bid,packet=bpv7.create('dtn://a/', 'dtn://b/fleet', 1, b'float=1.25')

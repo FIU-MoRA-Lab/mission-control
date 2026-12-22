@@ -297,24 +297,27 @@ class Routes:
 
 
 class MissionControl:
-    """Synchronous local backend client; use as a context manager to close it.
+    """Synchronous motion client; use as a context manager to close it.
 
-    url is the backend's http://127.0.0.1:<port> endpoint; token authenticates
-    requests. mode selects 'simulation' (default) or explicit 'live' execution.
+    The desktop backend uses an authenticated loopback endpoint.
+    An optional transport supplies the same requests over ROS.
+    mode selects 'simulation' (default) or explicit 'live' execution.
     The client never arms the vehicle automatically. routes exposes the map
     draft and saved routes. Batch execution manages recordings for experiments.
     """
-    def __init__(self,url,token,*,mode="simulation"):
-        if not url.startswith("http://127.0.0.1:"):
+    def __init__(self,url,token,*,mode="simulation",transport=None):
+        if transport is None and not url.startswith("http://127.0.0.1:"):
             raise ValueError("The initial SDK supports the local backend only")
-        self.url = url.rstrip("/")
         if mode not in {"simulation", "live"}:
             raise ValueError("Choose simulation or live")
         self.default_mode = mode
         self.testing_without_gps = False
-        self.http = requests.Session()
-        self.http.trust_env = False
-        self.http.headers.update(Authorization=f"Bearer {token}")
+        self._transport = transport
+        if transport is None:
+            self.url = url.rstrip("/")
+            self.http = requests.Session()
+            self.http.trust_env = False
+            self.http.headers.update(Authorization=f"Bearer {token}")
         self.routes = Routes(self)
         self._controls = []
 
@@ -335,19 +338,23 @@ class MissionControl:
         return cls._connect(info["url"], info["token"], mode=mode)
 
     @classmethod
-    def _connect(cls, url, token, *, mode):
-        client = cls(url, token, mode=mode)
+    def _connect(cls, url, token, *, mode, transport=None, expected_boat=None):
+        client = cls(url, token, mode=mode, transport=transport)
         try:
             state = client.state()
             if state.get("boat") == "surveyor":
                 raise ValueError("Expected a MAVLink backend, found Surveyor")
-            client.testing_without_gps = bool(state["sdk"].get("testing_without_gps",False))
+            if expected_boat and state.get("boat") != expected_boat:
+                raise ValueError(f"Expected {expected_boat} backend, found {state.get('boat')}")
+            client.testing_without_gps = bool(state.get("sdk", {}).get("testing_without_gps",False))
         except Exception:
             client.close()
             raise
         return client
 
     def _request(self,path,data=None):
+        if self._transport is not None:
+            return self._transport.request(path, data)
         response = self.http.get(self.url+path,timeout=5) if data is None else self.http.post(self.url+path,json=data,timeout=5)
         payload = response.json()
         if not response.ok:
@@ -491,13 +498,23 @@ class MissionControl:
 
     @contextmanager
     def record(self,name,*,output_dir=None,metadata=None):
-        """Yield a Run recording scope and finalize its logs on context exit.
+        """Record a named experiment and save it when the block exits.
 
-        name labels the run; output_dir optionally overrides the recording root.
+        ROS accepts only the name and returns a recording with an id and an
+        onboard directory. Direct returns a Run and accepts two extra options.
+        output_dir overrides the recording root on the ground station.
         metadata must be JSON serializable. Failures preserve partial logs with
         their reason. Do not nest inside batch experiments: the runner records
         each experiment automatically. Exiting waits for recording files to close.
         """
+        if self._transport is not None:
+            from backend.ros.recording import record
+
+            if output_dir is not None or metadata is not None:
+                raise ValueError("ROS recordings use the onboard bag directory and a run name")
+            with record(self._transport, name) as recording:
+                yield recording
+            return
         data = dict(name=name,metadata=metadata or {})
         if output_dir is not None: data["output_dir"] = str(output_dir)
         run = Run(self,self._call("record_begin",**data))
@@ -645,11 +662,16 @@ class MissionControl:
         return self._request("/command",{"action":"stop"})
 
     def close(self):
-        """Release tracked control scopes and close the client's HTTP session."""
-        for control in list(self._controls):
-            try: control.release()
-            except requests.RequestException: pass
-        self.http.close()
+        """Release tracked control scopes and close the connection."""
+        try:
+            for control in list(self._controls):
+                try: control.release()
+                except requests.RequestException: pass
+        finally:
+            if self._transport is None:
+                self.http.close()
+            else:
+                self._transport.close()
 
     def __enter__(self): return self
     def __exit__(self,*_): self.close()

@@ -12,6 +12,49 @@ class TargetTests(unittest.TestCase):
         self.client = Mock()
         self.control = Control(self.client, dict(id="scope", lease_s=.75))
 
+    def test_shared_axes_and_thrusters_use_normalized_inputs(self):
+        self.control.set(throttle=.2, steering=-.05)
+        self.client._command.assert_called_with("thruster", id="scope", thrust=20, thrust_diff=-5)
+        both = Control(self.client, dict(id="scope", lease_s=.75), kind="thrusters")
+        both.set(left=.6, right=.2)
+        self.client._command.assert_called_with("thruster", id="scope", thrust=40, thrust_diff=20)
+
+    def test_ambiguous_or_invalid_normalized_inputs_send_nothing(self):
+        for target in [dict(throttle=.2), dict(throttle=True, steering=0),
+                       dict(throttle=1.1, steering=0), dict(left=1, right=0),
+                       dict(throttle=.2, steering=0, thrust_pct=10)]:
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                self.control.set(**target)
+        self.client._command.assert_not_called()
+
+    def test_shared_speed_uses_native_knots(self):
+        with patch.object(self.control, "hold") as hold:
+            self.control.move(speed_mps=1, heading_deg=90, duration_s=3)
+            self.assertAlmostEqual(hold.call_args.kwargs["speed_knots"], 3600 / 1852)
+            with self.assertRaises(ValueError):
+                self.control.move(speed_mps=1, speed_knots=1, heading_deg=90, duration_s=3)
+            hold.assert_called_once()
+
+    def test_shared_waypoint_uses_operator_recovery_and_thrust(self):
+        from backend.sdk import Waypoint
+
+        self.client.state.return_value = {"recovery_point": {"lat": 25, "lon": -80},
+                                          "mission_throttle_pct": 15}
+        with patch.object(self.control, "upload_route") as upload:
+            self.control.go_to(Waypoint(25.001, -80))
+            route = upload.call_args.args[0]
+            self.assertEqual((route.recovery_point.lat, route.recovery_point.lon), (25, -80))
+            self.assertEqual(route.throttle_pct, 15)
+            self.client.state.return_value = {}
+            with self.assertRaisesRegex(ValueError, "recovery point"):
+                self.control.go_to(Waypoint(25.001, -80))
+            upload.assert_called_once()
+
+    def test_simulation_cannot_acquire_live_surveyor_control(self):
+        with self.assertRaises(ValueError):
+            MissionControl.control(self.client, mode="simulation")
+        self.client._command.assert_not_called()
+
     def test_set_uses_native_actions_and_units(self):
         for target, action, data in [
             (dict(thrust_pct=20), "thruster", dict(thrust=20, thrust_diff=0)),
@@ -116,6 +159,19 @@ class TargetTests(unittest.TestCase):
 class NativeHttpTests(unittest.TestCase):
     setUp = api.SurveyorHttpTests.setUp
     tearDown = api.SurveyorHttpTests.tearDown
+
+    def test_shared_inputs_reach_the_controller_and_return_to_standby(self):
+        self.controller.accept_sentence(frame("GPGGA,120000,2545.0000,N,08022.5000,W,1"))
+        with MissionControl(self.url, "test-token") as mc:
+            with mc.control(mode="live") as drive:
+                drive.set(throttle=.2, steering=-.05)
+                drive.move(speed_mps=1852 / 3600, heading_deg=90, duration_s=.01)
+            with mc.control(kind="thrusters") as drive:
+                drive.hold(.01, left=.3, right=.1)
+        self.assertEqual(self.transport.sent, [
+            "PSEAC,T,0,20,-5,", "PSEAC,G,90,1.0,,", "PSEAC,L,0,0,0,",
+            "PSEAC,T,0,20,10,", "PSEAC,L,0,0,0,",
+        ])
 
     def test_sdk_stream_continues_when_recording_fails(self):
         self.controller.recorder = Mock(error="disk full")

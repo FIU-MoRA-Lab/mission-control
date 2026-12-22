@@ -1,0 +1,32 @@
+---
+title: Blue Robotics — Heron and BlueBoat
+description: Check the MAVLink connection and prepare your boat for motion.
+---
+
+Heron and BlueBoat both speak MAVLink. Choose the matching profile with `--boat heron` or `--boat blueboat`. Follow the section for your connection.
+
+## Using Direct
+
+Connect to the boat network. The usual laptop address is `192.168.2.1/24` and the vehicle is `192.168.2.2`. Mission Control listens for MAVLink on UDP port 14550. On macOS, the launcher configures Ethernet. On other systems, set the laptop address first.
+
+```sh
+uv run mission-control --transport direct --boat blueboat
+```
+
+Keep this window open. You can find the profile settings in `boats/bluerobotics/settings/<profile>/vehicle.toml`.
+
+## Using ROS
+
+Follow [the ROS installation](../../start/ros/) with your boat name. Direct the MAVLink stream to the **onboard computer** on UDP port 14550 and allow replies. The computer running Docker and the vehicle controller can have different addresses. Use the Docker computer’s address for deployment.
+
+```sh
+uv run mission-control --transport ros --boat blueboat
+```
+
+## Before you drive
+
+1. Check that the map shows a recent GPS fix at the expected location. If GPS is missing, check which computer receives port 14550.
+2. Test **Record** and **Pause & Save** while stationary. GPS should continue updating.
+3. For live SDK motion, confirm `PILOT_STEER_TYPE=0`, fresh GPS and MANUAL mode. ROS also needs [motion enabled](../../start/ros/#enable-or-disable-motion). Only arm when ready to drive.
+
+Continue to [your first Python script](../../sdk/overview/) or [try a simulated movement](../../sdk/bluerobotics/#record-a-simulated-pulse).

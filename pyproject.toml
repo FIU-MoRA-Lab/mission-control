@@ -22,6 +22,7 @@ analysis = ["marimo>=0.23,<1", "polars>=1.9,<2", "altair>=5.4,<7"]
 
 [project.scripts]
 mission-control = "backend.launch:main"
+mission-control-ros = "backend.ros.client:main"
 mission-fleet = "backend.fleet.deploy:main"
 mission-recorder = "boats.bluerobotics.backend.logger.__main__:main"
 

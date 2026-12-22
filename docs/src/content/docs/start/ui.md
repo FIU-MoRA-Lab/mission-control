@@ -1,35 +1,37 @@
 ---
-title: Run the UI
+title: Use the window
 description: Launch the native workspace for Heron, BlueBoat, or Surveyor and use its terminal and recordings.
 ---
 
-## Choose a boat
+Open the window using [Direct](../direct/) or [ROS](../ros/). Check the status area for the connection type. Each window operates one boat.
 
-Run from the repository root:
+## Use the workspace
+
+Check the boat’s location on the map and look for recent readings in the plots. Before driving, follow the checks for [Heron or BlueBoat](../../boats/bluerobotics/#before-you-drive) or [Surveyor](../../boats/surveyor/#before-you-drive).
+
+Use **Record** to start and **Pause & Save** to finish. GPS keeps updating while recording is paused. Direct saves on your laptop. ROS saves on the boat.
+
+BlueBoat streams live MAVLink telemetry to the ground station and records it automatically onboard. Use **Download recordings** to copy telemetry to your computer. Separate ROS sensor streams stay onboard unless you enable sharing for each topic.
+
+Open **Recordings & layers** to compare a saved trip with live data. Replaying a trip won’t send commands to the boat.
+
+## Open the embedded terminal
+
+Select **Terminal** in the top bar. It opens in the Mission Control folder and already knows which boat you selected.
+
+Paste this command to print the latest boat data.
 
 ```sh
-# Offline workspace; skips boat network configuration.
-uv run mission-control --boat heron --demo
-
-# Live MAVLink boats.
-uv run mission-control --boat heron
-uv run mission-control --boat blueboat
-
-# Live SeaRobotics Surveyor.
-uv run mission-control --boat surveyor
+python -c 'from backend.sdk import MissionControl; mc = MissionControl.connect(); print(mc.state()); mc.close()'
 ```
 
-Heron is the default when `--boat` is omitted. Each app instance operates one boat. Live launches run the selected boat's network setup before opening the viewer. On macOS this may prompt for administrator credentials to set the Ethernet address. If setup fails, the launcher exits.
+If you prefer a separate terminal, [choose your boat and connection](../../sdk/overview/#run-it-from-shore) in the launch command.
 
-| Profile | Ground station IP | Vehicle / controller | Transport |
-| --- | --- | --- | --- |
-| Heron | `192.168.2.1/24` | `192.168.2.2` | MAVLink, default `udpin:0.0.0.0:14550` |
-| BlueBoat | `192.168.2.1/24` | `192.168.2.2` | MAVLink, default `udpin:0.0.0.0:14550` |
-| Surveyor | `192.168.0.200/24` | `192.168.0.50:8001` | SeaRobotics operator connection |
+`Ctrl+C` interrupts terminal commands. `Ctrl/Cmd` + `+` or `−` changes terminal font size. **Esc activates the app's kill switch**, including while the terminal is focused. Quit through the Mission Control window so it can run its shutdown flow.
 
-Heron/BlueBoat settings live in `boats/bluerobotics/settings/<profile>/vehicle.toml`. Surveyor defaults live in `boats/surveyor/backend/searobotics/network.py`.
+Continue to [read GPS and record with Python](../../sdk/overview/).
 
-## Launch options
+## Extra launch options for Direct
 
 ```sh
 # Override the MAVLink connection.
@@ -46,27 +48,3 @@ uv run mission-control --boat heron --demo --recording /absolute/path/session.mc
 ```
 
 `--host HOST`, `--port PORT`, and `--log PATH` are Surveyor options. Overriding the controller host does not change the launcher's network setup or sensor endpoints. `--fiu-root PATH` selects a local basemap directory. Run `uv run mission-control --help` for the native CLI summary.
-
-## Use the workspace
-
-The workspace combines the Rerun map and plots with boat controls. Inspect connection health and confirmed boat state before acquiring live control. Heron/BlueBoat SDK movement requires confirmed MANUAL mode and arming; see [the SDK guide](../../sdk/bluerobotics/).
-
-The top bar exposes **Record**, **Pause**, and **Pause & Save**. Live display can continue while disk recording is paused. **Pause & Save** closes and publishes the current files. Starting Record again after saving creates a new session.
-
-Use **Recordings & layers** to load recordings and inspect available fields. Replayed readings are observations; replay does not issue boat commands. Live vehicle state remains available alongside replay.
-
-## Open the embedded terminal
-
-Select **Terminal** in the top bar. It opens a persistent local shell at the repository root, using the app's Python environment and a private descriptor for this window's backend.
-
-Inspect state for the boat in this window with the shared SDK.
-
-```sh
-python -c 'from backend.sdk import MissionControl; mc = MissionControl.connect(); print(mc.state()); mc.close()'
-```
-
-The terminal automatically sets the selected boat profile and endpoint variable. In an external shell, select them explicitly when needed; see [commands and configuration](../../reference/commands/).
-
-`Ctrl+C` interrupts terminal commands. `Ctrl/Cmd` + `+` or `−` changes terminal font size. **Esc activates the app's kill switch**, including while the terminal is focused. Quit through the Mission Control window so it can run its shutdown flow.
-
-Next: [run an experiment against this window](../code-mode/#attach-to-an-open-window).

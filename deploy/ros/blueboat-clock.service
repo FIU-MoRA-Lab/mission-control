@@ -1,0 +1,9 @@
+[Unit]
+Description=Sync BlueBoat UTC from GPS or the local ground station
+After=network.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/blueboat_clock.py
+TimeoutStartSec=20
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_TIME

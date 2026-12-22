@@ -1,0 +1,53 @@
+---
+title: Direct connection
+description: Run Mission Control and record data on your laptop.
+---
+
+Your laptop talks to the vehicle controller and saves the recordings. You can try this with no boat connected.
+
+## Try the window offline
+
+From the Mission Control folder, run
+
+```sh
+uv run mission-control --transport direct --boat heron --demo
+```
+
+Look for **Direct** in the status area. Explore the map, then close the demo before connecting to a real boat.
+
+## Connect a boat
+
+Connect your laptop to the boat network. Pick one command.
+
+```sh
+uv run mission-control --transport direct --boat heron
+uv run mission-control --transport direct --boat blueboat
+uv run mission-control --transport direct --boat surveyor
+```
+
+Direct is the default. On macOS you may be asked to approve the Ethernet address change. Leave the window open while you run Python scripts in a second terminal. Closing it ends the connection.
+
+## Record on your laptop
+
+Press **Record**, wait for a few GPS updates, then press **Pause & Save**. Look in **Recordings & layers**. If the link drops, the laptop can only save readings that reached it.
+
+## Why does Direct use HTTP?
+
+The window draws the map. A separate program on the same laptop talks to the boat. Local HTTP lets the window ask that program for map tiles, images and vehicle data. It also lets your Python script use the same connection as the window.
+
+“Loopback” means those requests stay on your laptop. The boat receives its own vehicle commands over MAVLink or the Surveyor operator connection. You don’t need to start a web server yourself.
+
+```mermaid
+flowchart TD
+  accTitle: Direct connection. The desktop and Python SDK use the local backend, which talks to the boat.
+  subgraph Shore["Ground station"]
+    UI["Mission Control window"] <-->|"Loopback HTTP"| API["Local boat backend"]
+    SDK["Python SDK"] <-->|"Loopback HTTP"| API
+    API --> Files["Local recordings"]
+  end
+  API <-->|"MAVLink or Surveyor commands"| Vehicle["Boat controller"]
+```
+
+## Choose your boat
+
+Continue with [Heron or BlueBoat](../../boats/bluerobotics/) or [Surveyor](../../boats/surveyor/).

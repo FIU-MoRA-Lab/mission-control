@@ -266,26 +266,31 @@ impl ViewClass for MapView {
             .to_string()
             == "mission-control-live";
         let editing = crate::planning::draw(ctx, ui, None, live);
+        let has_imagery = crate::fiu_source::source().is_some();
         let mut locate_boat = false;
         let mut imagery_home = false;
         ui.horizontal(|ui| {
             locate_boat = ui
                 .add_enabled(boat_position.is_some(), egui::Button::new("Locate boat"))
                 .clicked();
-            imagery_home = ui.button("FIU imagery").clicked();
+            imagery_home = has_imagery && ui.button("FIU imagery").clicked();
             if boat_position.is_none() {
                 ui.label("No GPS position available");
             }
         });
-        let (tiles, map_memory) = state.ensure_and_get_mut_refs(ctx, ui.ctx())?;
+        let (tiles, map_memory) = if has_imagery {
+            let (tiles, memory) = state.ensure_and_get_mut_refs(ctx, ui.ctx())?;
+            (Some(tiles), memory)
+        } else {
+            (None, &mut state.map_memory)
+        };
         if locate_boat {
             map_memory.follow_my_position();
         } else if imagery_home {
             map_memory.center_at(center);
         }
-        let attribution = tiles.attribution();
-
-        let some_tiles_manager: Option<&mut dyn Tiles> = Some(tiles);
+        let attribution = tiles.as_ref().map(|tiles| tiles.attribution());
+        let some_tiles_manager: Option<&mut dyn Tiles> = tiles.map(|tiles| tiles as &mut dyn Tiles);
         let buttons = if editing {
             egui::DragPanButtons::MIDDLE
         } else {
@@ -378,7 +383,9 @@ impl ViewClass for MapView {
 
         crate::planning::draw(ctx, ui, Some((&projector, &map_response)), live);
 
-        map_overlays::acknowledgement_overlay(ui, &map_rect, &attribution);
+        if let Some(attribution) = attribution {
+            map_overlays::acknowledgement_overlay(ui, &map_rect, &attribution);
+        }
 
         Ok(Default::default())
     }

@@ -1,0 +1,110 @@
+---
+title: ROS connection
+description: Connect Mission Control to the boat over Zenoh, share sensor readings, record onboard and send commands.
+---
+
+With ROS, the boat’s computer talks to the vehicle controller and sensors. From shore, you can check the boat’s state, start a recording or send a motion command. Other boats can subscribe to the readings you choose to share.
+
+Zenoh carries these messages between computers. Mission Control and the Python SDK use the same ROS connection. Neither needs a local HTTP server in this mode.
+
+## What travels over the network?
+
+**Topics carry a stream of readings.** A sensor driver publishes each new reading to a named topic. Several programs can subscribe to that topic at once. For example, an onboard recorder can save water temperature while a scientist on shore watches the readings arrive.
+
+**Services handle individual requests.** When you press **Record**, Mission Control asks the boat to start recording and waits for a reply. The SDK also uses services to read the boat’s current state and send commands.
+
+```mermaid
+flowchart TD
+  accTitle: Onboard programs record sensor topics locally. Zenoh connects selected topics and services to shore and other boats.
+  subgraph Boat["Onboard computer"]
+    Drivers["Sensor drivers"] --> Topics["ROS topics"]
+    Vehicle["Vehicle interface"] --> Topics
+    Topics -->|While recording| Bags["MCAP files"]
+    Topics -->|Recent readings| History["SQLite"]
+    Topics -->|Selected topics| Network["Zenoh"]
+    History -->|On request| Network
+    Network <-->|State and commands| Vehicle
+  end
+  Network <-->|Data and requests| Shore["Mission Control or Python"]
+  Network <-->|Shared data| Peers["Other boats and computers"]
+```
+
+## What stays onboard?
+
+You decide separately for each topic whether to share it live, keep recent readings for reconnects, or save it in recordings. For example, you could record every temperature reading onboard and let another boat request just the latest value.
+
+If the radio drops, an active recording continues onboard. After reconnecting, you can request readings the boat retained. **Pause & Save** closes the recording while live topics and recent history keep running.
+
+BlueBoat streams live MAVLink telemetry to the ground station and records it automatically onboard. Use **Download recordings** to copy telemetry to your computer. Separate ROS sensor streams stay onboard unless you enable sharing for each topic.
+
+The default setup publishes GPS position whenever a fix is available. Additional sensors need a ROS driver and [topic settings](../recording/#choose-what-to-save-or-share).
+
+## Install Mission Control on the boat
+
+Run this from the Mission Control folder **on your ground station**. Choose the boat you want to update.
+
+```sh
+uv run mission-control --boat heron deploy
+```
+
+Use `blueboat` or `surveyor` in place of `heron`. Run the same command after you change the code or the recording settings. It builds the software on your computer, sends new images to the boat over SSH, and checks that the controller and recorder respond over Zenoh.
+
+If you see **Already up to date**, the boat keeps running without a restart. Otherwise, expect a short break in telemetry while the containers restart. Your recordings and saved topic history stay on the boat.
+
+### First time connecting to a boat?
+
+If you already have an SSH alias named `heron`, the command above uses it. Otherwise, give Mission Control the onboard computer’s login and IP address once. Replace the example with your own.
+
+```sh
+uv run mission-control --boat heron deploy --ssh operator@192.168.2.30
+```
+
+Mission Control remembers the login and address on this ground station. You can use `--ssh` again if the address changes. Use the **onboard computer’s address**, even when the vehicle controller has a separate IP.
+
+Before the first deployment, check these three things.
+
+- **Ground station** — Start Docker with Compose. Your computer needs internet access for the first build.
+- **Onboard computer** — Use 64-bit Linux with Python 3 and Docker Engine running. The boat can be offline from the internet.
+- **SSH** — Verify the boat’s host key and set up key-based login. The account must be able to run the Python installer and Docker with passwordless sudo.
+
+## BlueBoat startup after power loss
+
+On BlueOS, Docker can start before the radio address is assigned. If the container exits with `cannot assign requested address`, install the host service below once. The supplied unit assumes the boat address is `192.168.2.2` and the container is named `mission-control-blueboat`. Adjust the unit first if your installation differs.
+
+Copy `deploy/ros/mission-control-blueboat.service` to the BlueOS host. From the directory containing that file on the host, run the following while disarmed.
+
+```sh
+sudo install -m 644 mission-control-blueboat.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now mission-control-blueboat.service
+```
+
+At boot, the service retries every five seconds until the address is available and the container starts. An already running container keeps recording. The service runs once per boot, so you can still stop the container for maintenance. Disable the service with `sudo systemctl disable --now mission-control-blueboat.service` before removing the container.
+
+Check `journalctl -b -u mission-control-blueboat.service` for startup attempts and `docker ps` for the running container. After telemetry arrives, look for new files in `/var/lib/mission-control/blueboat/mavlink/`. Automatic recording works with the ground station disconnected.
+
+## Check the connection and recorder
+
+Wait for `heron ready`, then open the window from the same computer.
+
+```sh
+uv run mission-control --transport ros --boat heron
+```
+
+Look for **ROS** in the status bar and check that the boat is connected. Press **Record**, wait a few seconds, then press **Pause & Save**. The recorder should finish saving the file while live telemetry continues. If you have a position fix, you can watch the map during this check.
+
+## Enable or disable motion
+
+The first deployment leaves motion disabled. You can monitor the boat and start a recording right away. Only enable motion on a private network where you trust every connected computer. Run this from shore when you’re ready.
+
+```sh
+uv run mission-control --boat heron deploy --enable-motion
+```
+
+Routine updates keep that choice. To return to observation and recording, use `--disable-motion`. Finish the current recording, release control and disarm before an update that restarts containers.
+
+## Choose your boat
+
+Continue with [Heron or BlueBoat](../../boats/bluerobotics/) or [Surveyor](../../boats/surveyor/).
+
+To change which sensor readings go over the radio or copy recordings back to shore, see [ROS recording and sharing](../recording/).

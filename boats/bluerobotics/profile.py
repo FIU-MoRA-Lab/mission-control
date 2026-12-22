@@ -23,6 +23,8 @@ class VehicleProfile:
     antenna_ground: str
     saved_adapter_mac: str
     mavlink_connection: str
+    zenoh_endpoint: str | None = None
+    ros_namespace: str | None = None
 
     @property
     def config_directory(self):

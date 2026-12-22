@@ -1,0 +1,7 @@
+services:
+  router:
+    ports:
+      - "${MAVLINK_BIND_IP:?Set the companion's MAVLink interface IP}:${MAVLINK_PORT:-14550}:14550/udp"
+  motion:
+    environment:
+      MISSION_CONTROL_ROS_SOURCE: mavlink

@@ -3,7 +3,11 @@ title: Run code mode
 description: Write Python experiments, run them in simulation or live mode, and collect automatic recordings.
 ---
 
-Code mode is the Heron/BlueBoat sequential Python runner:
+For a regular Python script, [choose Direct or ROS and run the same file on any boat](../../sdk/overview/).
+
+## Run a batch on Heron or BlueBoat
+
+Use the Direct batch runner for a directory of experiments or a file that defines `run(mc)` or `EXPERIMENTS`.
 
 ```sh
 uv run mission-control [--boat heron|blueboat] run <file-or-directory> [options]
@@ -14,7 +18,7 @@ The launcher checks the boat network even for simulated batches and attachments.
 The runner starts one backend, runs experiments in order, and records each case. The default mode is **simulation**. `--mode live` explicitly selects real vehicle execution.
 
 :::note[Surveyor uses standalone scripts]
-`mission-control --boat surveyor run ...` is not integrated. Launch the Surveyor UI or standalone backend and run a Python module that connects through its SDK. See [Surveyor code mode](#surveyor-scripts).
+Use `uv run mission-control --transport ros --boat surveyor run survey.py` or open the Direct Surveyor window and choose `--transport direct`. See [Surveyor code mode](#surveyor-scripts).
 :::
 
 ## Write your first experiment
@@ -141,4 +145,4 @@ Then, in its Terminal or another repository shell, run the supplied example:
 uv run python -m boats.surveyor.experiments.template.heading_speed
 ```
 
-That example sends real heading/thrust and speed commands; it has no simulation flag. For a recorded custom script, put `mc.control(...)` inside `mc.recording_batch("label")`. Follow [the Surveyor SDK guide](../../sdk/surveyor/) for units, leases, and route execution.
+That example sends real heading/thrust and speed commands; it has no simulation flag. For a recorded custom script, put `mc.control(...)` inside `mc.record("label")`. Follow [the Surveyor SDK guide](../../sdk/surveyor/) for units, leases, and route execution.

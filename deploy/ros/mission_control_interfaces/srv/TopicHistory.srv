@@ -1,0 +1,9 @@
+string topic
+uint64 after_sequence
+uint16 limit
+bool latest
+---
+bool success
+string error
+string message_type
+mission_control_interfaces/TopicSample[] samples

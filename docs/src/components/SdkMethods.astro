@@ -1,0 +1,84 @@
+---
+import { Code } from 'astro:components';
+import { labels } from '../method-labels.mjs';
+import groups from 'virtual:sdk-reference';
+
+interface Props { group: string; method?: string }
+interface Definition {
+  name: string;
+  platform: string;
+  signature: string;
+  doc: string;
+  file: string;
+  line: number;
+  source: string;
+}
+const { group, method } = Astro.props;
+const entries = groups[group] as Record<string, Definition[]>;
+if (method && !entries[method]) throw new Error(`Missing SDK method: ${group}.${method}`);
+const methods = method ? [entries[method]] : Object.values(entries)
+  .sort((a, b) => b.length - a.length || a[0].name.localeCompare(b[0].name));
+const anchor = (name: string) => name.toLowerCase().replaceAll('.', '-').replaceAll('_', '-');
+---
+
+{methods.map((definitions) => {
+  const name = definitions[0].name;
+  const native = group.startsWith('Native');
+  const description = labels[name as keyof typeof labels] ?? definitions[0].doc.split('\n')[0];
+  return (
+    <details class="method" id={anchor(name)}>
+      <summary>
+        <code>{name}()</code>
+        <span>{description}</span>
+        {native && <small>{definitions.length > 1 ? 'All boats' : definitions[0].platform}</small>}
+      </summary>
+      {definitions.map((entry) => (
+        <div class="implementation">
+          {definitions.length > 1 && <strong>{entry.platform}</strong>}
+          <code class="signature">{entry.signature}</code>
+          {entry.doc.split(/\n\s*\n/).map(paragraph => <p>{paragraph}</p>)}
+          <details data-pagefind-ignore>
+            <summary>View source</summary>
+            <small>{entry.file} · line {entry.line}</small>
+            <Code code={entry.source} lang="python" theme="github-dark" />
+          </details>
+        </div>
+      ))}
+    </details>
+  );
+})}
+<script>
+  function showLinkedMethod() {
+    const target = document.getElementById(location.hash.slice(1));
+    if (!(target instanceof HTMLDetailsElement) || !target.matches('.method')) return;
+    for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement) parent.open = true;
+    }
+    target.open = true;
+    target.scrollIntoView({ block: 'start' });
+  }
+  window.addEventListener('hashchange', showLinkedMethod);
+  showLinkedMethod();
+</script>
+<style>
+  .method {
+    scroll-margin-top: calc(var(--sl-nav-height) + 1rem);
+    margin-block: 0;
+    padding-block: .8rem;
+    border-bottom: 1px solid var(--sl-color-gray-5);
+  }
+  .method > summary { display: grid; grid-template-columns: auto 1fr auto; gap: .25rem .65rem; align-items: center; }
+  .method > summary code { grid-column: 2; font-weight: 600; background: none; color: var(--sl-color-text-accent); padding: 0; }
+  .method > summary span { grid-column: 2 / -1; font-weight: 400; font-size: .94rem; }
+  .method > summary small { grid-row: 1; grid-column: 3; font-weight: 400; color: var(--sl-color-gray-2); }
+  .method:target { border-color: var(--sl-color-text-accent); }
+  .implementation { border-inline-start: 2px solid var(--sl-color-gray-5); padding-inline-start: 1rem; }
+  .implementation strong { color: var(--sl-color-text-accent); font-size: .875rem; }
+  .signature { display: block; margin-top: .4rem; padding: .6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .implementation small { overflow-wrap: anywhere; }
+  details :global(pre) { padding: 1rem; max-width: 100%; overflow-x: auto; font-size: .85rem; }
+  @media (max-width: 36rem) {
+    .method > summary small { grid-row: auto; grid-column: 2 / -1; }
+    .method > summary code { grid-column: 2 / -1; overflow-wrap: anywhere; }
+  }
+</style>

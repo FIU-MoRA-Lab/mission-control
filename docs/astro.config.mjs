@@ -1,8 +1,15 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import { satteri } from '@astrojs/markdown-satteri';
+import { mermaidDiagrams } from './src/mermaid.mjs';
+import { sdkReference } from './src/sdk-reference.mjs';
 import starlight from '@astrojs/starlight';
 
 export default defineConfig({
+  site: process.env.PAGES_SITE,
+  base: process.env.PAGES_BASE || '/',
+  vite: { plugins: [sdkReference] },
+  markdown: { processor: satteri({ mdastPlugins: [mermaidDiagrams] }) },
   trailingSlash: 'always',
   integrations: [starlight({
     title: 'Mission Control',
@@ -17,10 +24,25 @@ export default defineConfig({
         { label: 'Run the UI', slug: 'start/ui' },
         { label: 'Run code mode', slug: 'start/code-mode' },
       ] },
+      { label: 'Connections', items: [
+        { label: 'Choose your connection', slug: 'start/transports' },
+        { label: 'Direct', slug: 'start/direct' },
+        { label: 'ROS', slug: 'start/ros' },
+        { label: 'ROS recording and sharing', slug: 'start/recording' },
+      ] },
+      { label: 'Boats', items: [
+        { label: 'Blue Robotics · Heron & BlueBoat', slug: 'boats/bluerobotics' },
+        { label: 'SeaRobotics · Surveyor', slug: 'boats/surveyor' },
+      ] },
       { label: 'Control SDK', items: [
-        { label: 'Choose a boat SDK', slug: 'sdk/overview' },
-        { label: 'Heron & BlueBoat', slug: 'sdk/bluerobotics' },
-        { label: 'Surveyor', slug: 'sdk/surveyor' },
+        { label: 'Read GPS and record', slug: 'sdk/overview' },
+        { label: 'Control and motion', slug: 'sdk/motion' },
+        { label: 'Waypoints', slug: 'sdk/routes' },
+      ] },
+      { label: 'Controller extensions', items: [
+        { label: 'Heron & BlueBoat tools', slug: 'sdk/bluerobotics' },
+        { label: 'Surveyor tools', slug: 'sdk/surveyor' },
+        { label: 'Controller APIs', slug: 'reference/controllers' },
       ] },
       { label: 'Fleet & sensors', items: [
         { label: 'Set up a fleet', slug: 'fleet/setup' },
@@ -29,6 +51,7 @@ export default defineConfig({
         { label: 'Display fleet readings', slug: 'sensors/fleet-display' },
       ] },
       { label: 'Reference', items: [
+        { label: 'Python SDK API', slug: 'reference/sdk' },
         { label: 'Commands & configuration', slug: 'reference/commands' },
         { label: 'Troubleshooting', slug: 'reference/troubleshooting' },
       ] },

@@ -1,0 +1,12 @@
+**
+!pyproject.toml
+!backend
+!backend/**
+!boats
+!boats/**
+!deploy
+!deploy/ros
+!deploy/ros/**
+**/__pycache__
+**/*.pyc
+backend/ros/deploy.py

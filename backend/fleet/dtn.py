@@ -24,6 +24,40 @@ LOG = logging.getLogger(__name__)
 CHUNK_BYTES = 44000
 MAX_PARTS = 64
 HANDOFF_TIMEOUT = 10
+DAEMON_LOG_BYTES = 2 * 1024**2
+
+
+def _drain_daemon_log(output, path, limit=DAEMON_LOG_BYTES):
+    """Keep a rolling diagnostic log while always draining the daemon pipe."""
+    chunk_size = min(64 * 1024, limit)
+    previous = path.with_suffix(".log.1")
+    log = None
+    with output:
+        try:
+            for candidate in (path, previous):
+                if candidate.exists() and candidate.stat().st_size > limit:
+                    with candidate.open("r+b") as oversized:
+                        oversized.seek(-limit, 2)
+                        tail = oversized.read(limit)
+                        oversized.seek(0)
+                        oversized.write(tail)
+                        oversized.truncate()
+            log = path.open("ab", buffering=0)
+            size = log.tell()
+            while chunk := output.read1(chunk_size):
+                if size + len(chunk) > limit:
+                    log.close()
+                    path.replace(previous)
+                    log = path.open("wb", buffering=0)
+                    size = 0
+                size += log.write(chunk)
+        except OSError as exc:
+            LOG.warning("DTN7 diagnostic log unavailable: %s", exc)
+            while output.read1(chunk_size):
+                pass
+        finally:
+            if log is not None:
+                log.close()
 
 
 class Api:
@@ -76,7 +110,7 @@ class DtnNode:
         self.stop = threading.Event()
         self.worker = None
         self.process = None
-        self.logfile = None
+        self.log_worker = None
         self.errors = 0
         self.last_error = ""
         self._batch_since = 0.0
@@ -296,10 +330,14 @@ class DtnNode:
         workdir = Path(self.settings["workdir"])
         workdir.mkdir(parents=True, exist_ok=True)
         workdir.chmod(0o700)
-        if self.logfile is None:
-            self.logfile = (workdir / "dtnd.log").open("ab", buffering=0)
+        if self.log_worker:
+            self.log_worker.join()
         self.process = subprocess.Popen(daemon_args(self.config), stdin=subprocess.DEVNULL,
-                                        stdout=self.logfile, stderr=subprocess.STDOUT, start_new_session=True)
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        self.log_worker = threading.Thread(target=_drain_daemon_log,
+                                           args=(self.process.stdout, workdir / "dtnd.log"),
+                                           name="fleet-dtn7-log", daemon=True)
+        self.log_worker.start()
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -372,5 +410,5 @@ class DtnNode:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
-        if self.logfile:
-            self.logfile.close()
+        if self.log_worker:
+            self.log_worker.join(timeout=5)

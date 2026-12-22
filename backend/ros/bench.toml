@@ -1,0 +1,2 @@
+endpoint = "tcp/192.168.2.2:17447"
+namespace = "/bench"

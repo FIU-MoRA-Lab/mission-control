@@ -1,0 +1,14 @@
+{
+  "topics": {
+    "telemetry/fix": {
+      "type": "sensor_msgs/msg/NavSatFix",
+      "record": true,
+      "bag": true,
+      "live": true,
+      "latest": true,
+      "history": true,
+      "retain_samples": 7200,
+      "max_sample_bytes": 1024
+    }
+  }
+}

@@ -5,6 +5,7 @@ description: Find the right entry point, connection file and output directory.
 
 | Task | Run from the checkout |
 |---|---|
+| [Install or update onboard software](../../start/ros/#install-mission-control-on-the-boat) | `uv run mission-control --boat heron deploy` |
 | Offline viewer | `uv run mission-control --demo` |
 | Discover experiments | `uv run mission-control run boats/bluerobotics/experiments/motion_timed --list` |
 | Offline batch | `uv run python -m boats.bluerobotics.backend.batch experiments/straight.py` |

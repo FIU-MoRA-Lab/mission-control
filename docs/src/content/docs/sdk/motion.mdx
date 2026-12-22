@@ -1,0 +1,164 @@
+---
+title: Control and motion
+description: Acquire control, set motor inputs, request speed and heading, navigate to waypoints and stop a boat from Python.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import RunScript from '../../../components/RunScript.astro';
+import example from '../../../../public/move.py?raw';
+import SdkMethods from '../../../components/SdkMethods.astro';
+
+Use the same Python script on Heron, BlueBoat and Surveyor. Pick a command based on what you want to control. For example, `hold()` keeps the throttle steady. `move()` asks the boat to maintain a speed, adjusting thrust as needed.
+
+| I want to… | Use |
+| --- | --- |
+| Apply a fixed input for a few seconds | [`drive.hold()`](#hold-a-fixed-input) |
+| Run the left or right thruster separately | [Independent thruster control](#control-each-thruster) |
+| Request a speed and heading for a set time | [`drive.move()`](#move-at-a-speed-and-heading) |
+| Calculate a new input on every pass through a loop | [`drive.set()`](#send-one-input-at-a-time) |
+| Reach a point or visit several in order | [`drive.go_to()` and `drive.follow_waypoints()`](#navigate-to-a-position) |
+| Stop moving or give up control | [Stopping and releasing control](#stop-and-release-control) |
+
+## Acquire control
+
+Think of `mc` as the connection and `drive` as the controls. Your script can read data through `mc` at any time. To steer, it must first ask for control with `with mc.control() as drive:`.
+
+Put movement commands inside that block. Python requests release when the block ends, including when a command raises an exception.
+
+:::caution[The example below requests real movement]
+Check [Heron and BlueBoat](../../boats/bluerobotics/#before-you-drive) or [Surveyor](../../boats/surveyor/#before-you-drive) before driving. Confirm the area is clear and an operator can stop the boat. For practice without hardware, use the [simulation example](../bluerobotics/#record-a-simulated-pulse).
+:::
+
+[Download move.py](../../move.py) into the Mission Control folder. It records a **one-second run at 10% forward input** with no steering. The recording starts before you take control and ends after you release it.
+
+<Code code={example} lang="python" title="move.py" />
+
+Choose your boat and connection. If you use ROS, [enable motion](../../start/ros/#enable-or-disable-motion) before running this example.
+
+<RunScript file="move.py" />
+
+The script prints `completed` when the timed command finishes, then prints the recording folder. Direct saves on your computer. ROS saves onboard.
+
+## Choose inputs
+
+For most scripts, use `mc.control()` and give the boat a throttle and steering input. To drive the motors separately, use `mc.control(kind="thrusters")`.
+
+| Mode | Send both values | What positive values do |
+| --- | --- | --- |
+| Default | `throttle` and `steering` | Move forward and turn clockwise, respectively |
+| Thrusters | `left` and `right` | Drive the corresponding side forward |
+
+Each input ranges from −1 to 1. Use zero for neutral. Always supply both values, even if one is zero.
+
+<SdkMethods group="MissionControl" method="mc.control" />
+
+## Hold a fixed input
+
+Use `hold` for a timed throttle or steering experiment. In the example above, `1` means one second and `0.1` means 10% forward input. The actual speed depends on the boat, load and current.
+
+Give `hold()` a duration in seconds, greater than zero and at most 86,400. It sends the input about 20 times a second, then requests neutral or standby. You don’t need to add `sleep()`. Network delays can affect the timing.
+
+<SdkMethods group="Control" method="drive.hold" />
+
+## Control each thruster
+
+Use `kind="thrusters"` on Heron, BlueBoat or Surveyor over Direct or ROS. Set both sides every time. Positive values request forward thrust, negative values request reverse, and zero requests neutral.
+
+**This example moves a real boat.** Complete the [pre-drive checks](#acquire-control) first. A one-sided input can turn the boat.
+
+This script requests 10% forward input on the **left** for one second while asking the right side to stay neutral.
+
+```python
+from backend.sdk import MissionControl
+
+with MissionControl.connect(mode="live") as mc:
+    with mc.control(kind="thrusters") as drive:
+        drive.hold(1, left=0.10, right=0)
+```
+
+To change which side runs, replace only the last line. Choose one command per test.
+
+| Requested input | Command |
+| --- | --- |
+| Left only | `drive.hold(1, left=0.10, right=0)` |
+| Right only | `drive.hold(1, left=0, right=0.10)` |
+| Left at 10%, right at 5% | `drive.hold(1, left=0.10, right=0.05)` |
+| Both sides at 10% | `drive.hold(1, left=0.10, right=0.10)` |
+| Both sides neutral | `drive.stop()` |
+
+For a steering loop, use [`drive.set(left=0.10, right=0)`](#send-one-input-at-a-time) to send one update. Use `hold()` when you want the SDK to keep sending the same pair for a set time.
+
+These values are requests to the controller. It mixes them into thrust and steering commands. A zero input on one side does **not** electrically disable that motor.
+
+## Move at a speed and heading
+
+Replace the `result = drive.hold(...)` line in the first script with this call to request 0.5 metres per second toward the east for three seconds.
+
+```python
+result = drive.move(speed_mps=0.5, heading_deg=90, duration_s=3)
+```
+
+| Argument | How to choose it for all three boats |
+| --- | --- |
+| `speed_mps` | Requested speed in metres per second. The shared range is 0–2. |
+| `heading_deg` | Whole degrees clockwise from north, 0–360. East is 90 and south is 180. Check the controller’s heading reference before driving. |
+| `duration_s` | Seconds to run. The shared range is 0.05–600. |
+
+The call waits until the timed command finishes. It requests neutral or standby at the end. A cross-current can move the boat sideways even when it holds the requested heading. For a specific destination, use [waypoints](#navigate-to-a-position).
+
+On completion, check `result["motion_status"]` for `"completed"`. A successful command does not measure the distance travelled. Use `mc.state()` to check the current position.
+
+<SdkMethods group="Control" method="drive.move" />
+
+## Send one input at a time
+
+Use `set` when your own control loop decides what to send next. Each call waits for a reply from the controller software. The boat may still be accelerating when the call returns.
+
+```python
+from time import sleep
+
+with mc.control() as drive:
+    try:
+        for throttle in (0.05, 0.10, 0.10, 0.05):
+            drive.set(throttle=throttle, steering=0)
+            sleep(0.05)
+    finally:
+        drive.stop()
+```
+
+The delay adds to the time spent waiting for each reply. For a fixed input over a known duration, use `hold`.
+
+Send updates regularly while you have control. A single target can expire. Reading state does not refresh it. The [controller notes](../../reference/controllers/#command-timing) explain how the two controllers handle missed updates.
+
+<SdkMethods group="Control" method="drive.set" />
+
+## Navigate to a position
+
+Use `go_to` for one destination and `follow_waypoints` for an ordered route. Both wait for completion. The [waypoint guide](../routes/) covers destination coordinates, arrival distance, route timeouts and Surveyor recovery settings.
+
+```python
+# Use a route you already checked on the map.
+points = mc.routes.get()
+if points:
+    with mc.control() as drive:
+        drive.go_to(points[0], arrival_radius_m=2, timeout_s=180)
+```
+
+<SdkMethods group="Control" method="drive.go_to" />
+<SdkMethods group="Control" method="drive.follow_waypoints" />
+
+## Stop and release control
+
+| Call | Effect |
+| --- | --- |
+| `drive.stop()` | Ask for neutral or standby. You can still send the next command. |
+| Exit the `with mc.control()` block | Give up control. Start a new block to drive again. |
+| `mc.stop()` | Stop all software control. You must reset the stop before anyone can drive again. |
+
+A neutral request leaves the boat free to coast or drift. Check telemetry and the boat itself to confirm the outcome. A failed connection can prevent a stop request from reaching the controller.
+
+**A stop on the next line cannot interrupt a long move.** Python waits for `move()` to finish before it runs `drive.stop()`. Keep the operator’s stop control available throughout the run.
+
+<SdkMethods group="Control" method="drive.stop" />
+<SdkMethods group="Control" method="drive.release" />
+<SdkMethods group="MissionControl" method="mc.stop" />

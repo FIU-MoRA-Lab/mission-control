@@ -1,0 +1,47 @@
+---
+title: Read GPS and record
+description: Run the same Python script on Heron, BlueBoat and Surveyor with Direct or ROS.
+---
+
+import RunScript from '../../../components/RunScript.astro';
+
+Start with a short recording while the boat is stationary. You’ll check that Python can reach the boat, read its position and save data. The script never asks for control.
+
+Before you begin, [connect to the boat](../../start/transports/) and check that its position appears on the map.
+
+## Save your first script
+
+Create `survey.py` in the Mission Control folder. This script prints one position per second for five seconds.
+
+```python
+from time import sleep
+from backend.sdk import MissionControl
+
+with MissionControl.connect(mode="live") as mc:
+    with mc.record("survey") as run:
+        for _ in range(5):
+            state = mc.state()
+            print(state["lat"], state["lon"])
+            sleep(1)
+    print("Recording folder", run.directory)
+```
+
+## Run it from shore
+
+Choose your boat and connection below. Only the command changes. Keep the same `survey.py` on your laptop.
+
+<RunScript file="survey.py" />
+
+## Read the result
+
+Look for five pairs of coordinates followed by a folder path. Each pair shows latitude first and longitude second. If either value is `None`, check the GPS connection before trying motion.
+
+With **Direct**, you can open the folder on your laptop. With **ROS**, the path belongs to the recorder on the boat. [Copy the recording to shore](../../start/recording/) to open it locally.
+
+## How the script works
+
+- `MissionControl.connect()` connects to the boat you chose in the terminal.
+- `mc.record("survey")` starts a recording called *survey*. Python saves it when it leaves the indented block.
+- `mc.state()` reads the latest boat data. The one-second delay controls how often you print the position. The recorder keeps collecting data between prints.
+
+Next, [try a timed movement](../motion/) or look up [the recording arguments](../../reference/sdk/#mc-record).

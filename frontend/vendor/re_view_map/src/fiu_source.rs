@@ -13,6 +13,11 @@ pub struct FiuSource {
     center_lon: f64,
 }
 static FIU: OnceLock<RwLock<Option<FiuSource>>> = OnceLock::new();
+static GEOMETRY_CENTER: OnceLock<(f64, f64)> = OnceLock::new();
+
+pub fn configure_geometry_center(lat: f64, lon: f64) {
+    let _ = GEOMETRY_CENTER.set((lat, lon));
+}
 
 /// Set from the Python readiness record. No external tile server is contacted.
 pub fn configure_fiu(port: u16, token: String, center_lat: f64, center_lon: f64) {
@@ -30,7 +35,13 @@ pub fn source() -> Option<FiuSource> {
         .clone()
 }
 pub fn center() -> Option<Position> {
-    source().map(|source| walkers::lat_lon(source.center_lat, source.center_lon))
+    source()
+        .map(|source| walkers::lat_lon(source.center_lat, source.center_lon))
+        .or_else(|| {
+            GEOMETRY_CENTER
+                .get()
+                .map(|&(lat, lon)| walkers::lat_lon(lat, lon))
+        })
 }
 impl TileSource for FiuSource {
     fn tile_url(&self, tile: TileId) -> String {

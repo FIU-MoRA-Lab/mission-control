@@ -1,0 +1,58 @@
+---
+title: Python SDK API
+description: Browse the Python signatures, docstrings and source code for Mission Control on Heron, BlueBoat and Surveyor.
+---
+
+import SdkMethods from '../../../components/SdkMethods.astro';
+
+These calls work on Heron, BlueBoat and Surveyor. Choose the boat with `--boat` and the connection with `--transport`. Your Python file stays the same.
+
+| I want to… | Start with |
+| --- | --- |
+| Check the boat’s position | [mc.state()](#mc-state) |
+| Save sensor readings | [mc.record()](#mc-record) |
+| Take control | [mc.control()](#mc-control) |
+| Steer for a few seconds | [drive.hold()](#drive-hold) |
+| Control the left and right thrusters separately | [Left and right examples](../../sdk/motion/#control-each-thruster) |
+| Maintain a speed and heading | [drive.move()](#drive-move) |
+| Visit points on the map | [drive.follow_waypoints()](#drive-follow-waypoints) |
+
+Open a method to see its arguments. **View source** shows the Python code from the same checkout as this site.
+
+## Connect to a boat
+
+Run this [from the Mission Control folder](../../sdk/overview/#run-it-from-shore) to read the current position without taking control.
+
+```python
+from backend.sdk import MissionControl
+
+with MissionControl.connect() as mc:
+    state = mc.state()
+    print(state["lat"], state["lon"])
+```
+
+<SdkMethods group="connection" />
+
+## Boat state and recording
+
+Call these methods on `mc`. For example, `with mc.record("survey") as run:` starts a recording. When Python leaves the block, the recorder saves the files. See the [complete recording example](../../sdk/overview/).
+
+<SdkMethods group="MissionControl" />
+
+## Motion control
+
+See [Control and motion](../../sdk/motion/) for help choosing a command, input ranges, timing and stopping behavior.
+
+Use `with mc.control() as drive:` to acquire control. Live commands can move the boat. Check [Blue Robotics](../../boats/bluerobotics/#before-you-drive) or [Surveyor](../../boats/surveyor/#before-you-drive) setup before driving.
+
+<SdkMethods group="Control" />
+
+## Route editing
+
+Use `mc.routes` to prepare waypoints. Editing a draft does not start a mission.
+
+<SdkMethods group="Routes" />
+
+## Controller extensions
+
+If you see `*args` or `**options`, you can leave them out. They let existing scripts pass extra settings to a [specific boat controller](../controllers/).

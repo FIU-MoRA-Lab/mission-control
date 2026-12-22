@@ -16,6 +16,8 @@ from .discovery import endpoint_path
 from ..control_timing import DEFAULT_CONTROL_RATE_HZ, control_period
 from ..navigation import navigation_state
 
+METRES_PER_SECOND_PER_KNOT = 1852 / 3600
+
 
 class SurveyorAPIError(RuntimeError):
     def __init__(self, status, message):
@@ -36,17 +38,20 @@ class Mission:
         self.id = info["id"]
 
     def status(self):
+        """Read this mission’s current state. Raise an error if another mission replaced it."""
         mission = self.control.client.state().get("mission")
         if mission is None or mission["id"] != self.id:
             raise RuntimeError("Mission was replaced or is no longer available")
         return mission
 
     def start(self, *, arrival_radius_m=2, timeout_s=300, mode_timeout_s=10):
+        """Request execution of the uploaded route. Distances are in metres and timeouts in seconds."""
         return self.control._call("mission_start", mission_id=self.id,
                                   arrival_radius_m=arrival_radius_m,
                                   timeout_s=timeout_s, mode_timeout_s=mode_timeout_s)["mission"]
 
     def cancel(self):
+        """Request cancellation and return the updated mission state."""
         return self.control._call("mission_cancel", mission_id=self.id)["mission"]
 
     def _wait(self, target, pending, timeout):
@@ -83,8 +88,15 @@ class Mission:
         return self._wait("completed", {"starting", "running"}, timeout)
 
 
+@dataclass(frozen=True)
+class Recording:
+    id: str
+    directory: Path
+
+
 class Control:
-    def __init__(self, client, info):
+    def __init__(self, client, info, *, kind="axes"):
+        self.kind = kind
         self.client = client
         self.id = info["id"]
         self.lease_s = info["lease_s"]
@@ -95,8 +107,9 @@ class Control:
             raise RuntimeError("Surveyor control has been released")
         return self.client._command(action, id=self.id, **data)
 
-    def set(self, *, thrust_pct=None, thrust_diff_pct=None, heading_deg=None, speed_knots=None):
-        """Send a native Surveyor target and return its transmission result.
+    def set(self, *, throttle=None, steering=None, left=None, right=None,
+            thrust_pct=None, thrust_diff_pct=None, heading_deg=None, speed_knots=None):
+        """Send normalized axes or left/right inputs, or a native Surveyor target.
 
         Supply thrust_pct (optional thrust_diff_pct, default 0) for direct thrust (PSEAC T),
         thrust_pct/heading_deg for heading hold (PSEAC C), or
@@ -104,6 +117,20 @@ class Control:
         Percentages and degrees are integers; speed is in knots. Renew or send
         another target before lease_s expires. Speed mode requires fresh GPS.
         """
+        if any(value is not None for value in (throttle, steering, left, right)):
+            if any(value is not None for value in (thrust_pct, thrust_diff_pct, heading_deg, speed_knots)):
+                raise ValueError("Choose normalized inputs or native Surveyor targets")
+            if self.kind == "thrusters":
+                if throttle is not None or steering is not None:
+                    raise ValueError("Thruster control requires left and right")
+                left, right = number(left, -1, 1), number(right, -1, 1)
+                throttle, steering = (left + right) / 2, (left - right) / 2
+            else:
+                if left is not None or right is not None:
+                    raise ValueError("Axis control requires throttle and steering")
+                throttle, steering = number(throttle, -1, 1), number(steering, -1, 1)
+            return self.set_thruster_mode(round(throttle * 100), round(steering * 100))
+
         if speed_knots is not None and heading_deg is not None and thrust_pct is None and thrust_diff_pct is None:
             return self.set_speed_mode(speed_knots, heading_deg)
         if thrust_pct is not None and heading_deg is not None and speed_knots is None and thrust_diff_pct is None:
@@ -162,21 +189,24 @@ class Control:
         return result
 
     def stream(self, targets, *, rate_hz=DEFAULT_CONTROL_RATE_HZ):
+        """Send successive control targets at the requested rate in hertz."""
         return self._run_targets(targets, self._target_period(rate_hz))
 
     def hold(self, seconds, *, rate_hz=DEFAULT_CONTROL_RATE_HZ, **target):
+        """Repeat a control target for the given number of seconds, then request standby."""
         if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
                 or not math.isfinite(seconds) or not 0 < seconds <= 86400):
             raise ValueError("Hold duration must be finite, positive and at most one day")
         return self._run_targets(repeat(target), self._target_period(rate_hz), seconds)
 
-    def move(self, *, heading_deg, duration_s, speed_knots=None, thrust_pct=None,
+    def move(self, *, heading_deg, duration_s, speed_mps=None, speed_knots=None, thrust_pct=None,
              rate_hz=DEFAULT_CONTROL_RATE_HZ):
-        """Hold a heading with speed in knots or thrust percent for duration_s.
-
-        Blocks and requests standby at the end. Uses the onboard NMEA speed or
-        heading mode directly; no unit conversion or external feedback loop.
-        """
+        """Hold a magnetic heading and speed, then request standby."""
+        if speed_mps is not None:
+            if speed_knots is not None or thrust_pct is not None:
+                raise ValueError("Specify only one of speed_mps, speed_knots or thrust_pct")
+            speed = number(speed_mps, 0, 7.5 * METRES_PER_SECOND_PER_KNOT)
+            speed_knots = round(speed / METRES_PER_SECOND_PER_KNOT, 8)
         return self.hold(duration_s, rate_hz=rate_hz, heading_deg=heading_deg,
                          speed_knots=speed_knots, thrust_pct=thrust_pct)
 
@@ -196,8 +226,15 @@ class Control:
         """Upload and execute a native route, renewing control while waiting."""
         from ..controller.missions import Route, Waypoint
 
-        if speed_mps is not None or recovery_point is None:
-            raise ValueError("Surveyor waypoint movement requires recovery_point and uses throttle_pct")
+        if speed_mps is not None:
+            raise ValueError("Surveyor routes use the configured thrust. Use move() for speed_mps.")
+        if recovery_point is None:
+            draft = self.client.state()
+            if not draft.get("recovery_point"):
+                raise ValueError("Set the recovery point on the map or pass recovery_point")
+            recovery_point = Waypoint.from_dict(draft["recovery_point"])
+            if throttle_pct is None:
+                throttle_pct = draft.get("mission_throttle_pct", 20)
         radius = number(arrival_radius_m, 0.5, 50)
         timeout = number(timeout_s, 1, 86400)
         route = Route(tuple(Waypoint(point.lat, point.lon) for point in waypoints),
@@ -216,15 +253,19 @@ class Control:
         return mission.wait_until_finished(timeout=timeout + 1)
 
     def set_thruster_mode(self, thrust, thrust_diff):
+        """Request native thrust and differential thrust in percent."""
         return self._call("thruster", thrust=thrust, thrust_diff=thrust_diff)
 
     def set_heading_mode(self, thrust, degrees):
+        """Request a heading in degrees with a fixed thrust percentage."""
         return self._call("heading", thrust=thrust, degrees=degrees)
 
     def set_speed_mode(self, speed_knots, degrees):
+        """Request a speed in knots and heading in degrees."""
         return self._call("speed", speed_knots=speed_knots, degrees=degrees)
 
     def set_compass_cal_mode(self):
+        """Request the controller’s compass calibration mode."""
         return self._call("compass_cal")
 
     def set_power(self, device, enabled):
@@ -232,12 +273,15 @@ class Control:
         return self._call("power", device=device, enabled=enabled)
 
     def set_hypack_mode(self):
+        """Request HYPACK control mode."""
         return self._call("hypack")
 
     def set_standby_mode(self):
+        """Ask the controller to enter standby."""
         return self._call("standby")
 
     def set_station_keep_mode(self):
+        """Request station keeping at the current position."""
         return self._call("station_keep")
 
     def set_waypoint_mode(self):
@@ -245,6 +289,7 @@ class Control:
         return self._call("waypoint")
 
     def set_erp_mode(self):
+        """Request the controller’s emergency recovery point mode."""
         return self._call("erp")
 
     def renew(self):
@@ -264,6 +309,7 @@ class Control:
         return Mission(self, {"id": identifier})
 
     def release(self):
+        """Give up this control lease. Calling release again has no effect."""
         if self.released:
             return
         try:
@@ -292,20 +338,36 @@ class Routes:
         self.client = client
 
     def get(self):
+        """Read the current route draft without starting a mission."""
         from ..controller.missions import Waypoint
 
         result = self.client._command("route_get")
         return tuple(Waypoint.from_dict(point) for point in result["waypoints"])
 
     def set(self, waypoints):
+        """Replace the draft with the supplied waypoints without starting a mission."""
         return self.client._command("route_set",
                                     waypoints=[dict(lat=point.lat, lon=point.lon) for point in waypoints])
 
     def move(self, index, point):
+        """Replace the waypoint at a zero-based index in the route draft."""
         return self.client._command("move_waypoint", index=index, lat=point.lat, lon=point.lon)
 
 
 class MissionControl:
+    default_mode = "live"
+    _transport = None
+
+    @classmethod
+    def from_ros(cls, transport):
+        """Create a Surveyor client that uses an existing ROS transport."""
+        client = cls.__new__(cls)
+        client._transport = transport
+        client._closed = False
+        client._controls = set()
+        client.routes = Routes(client)
+        return client
+
     @classmethod
     def connect(cls, endpoint_file=None):
         """Connect to the existing Surveyor backend using its discovery file."""
@@ -345,6 +407,8 @@ class MissionControl:
     def _request(self, path, data=None):
         if self._closed:
             raise RuntimeError("Surveyor SDK client is closed")
+        if self._transport is not None:
+            return self._transport.request(path, data)
         with self.http.request("GET" if data is None else "POST", self.url + path,
                                json=data, timeout=self.timeout) as response:
             payload = response.json()
@@ -356,6 +420,18 @@ class MissionControl:
 
     def _command(self, action, **data):
         return self._request("/command", dict(action=action, **data))
+
+    @contextmanager
+    def record(self, name):
+        """Record an experiment and expose its identifier and output directory."""
+        if self._transport is not None:
+            from backend.ros.recording import record
+
+            with record(self._transport, name) as recording:
+                yield recording
+            return
+        with self.recording_batch(name) as info:
+            yield Recording(info["batch_id"], Path(info["directory"]))
 
     @contextmanager
     def recording_batch(self, label):
@@ -387,7 +463,11 @@ class MissionControl:
         result = self._request("/sdk/state")
         if result.get("boat") != "surveyor" or result.get("api_version") != 1:
             raise RuntimeError("Backend is not a supported Surveyor API")
-        return navigation_state(result, gps_source=gps_source)
+        state = navigation_state(result, gps_source=gps_source)
+        values = state["values"]
+        state["lat"] = values.get("latitude_deg") if state.get("gps_ready") else None
+        state["lon"] = values.get("longitude_deg") if state.get("gps_ready") else None
+        return state
 
     def navigation(self):
         """Return direct GPS samples, validity, receive times, and source health."""
@@ -401,6 +481,8 @@ class MissionControl:
         """Fetch the latest fresh JPEG and its acquisition timestamp/sequence."""
         if self._closed:
             raise RuntimeError("Surveyor SDK client is closed")
+        if self._transport is not None:
+            raise RuntimeError("The ROS connection does not expose camera frames")
         with self.http.get(self.url + "/sensors/camera.jpg", timeout=self.timeout) as response:
             if not response.ok:
                 raise SurveyorAPIError(response.status_code, response.json().get("error", "Camera unavailable"))
@@ -409,13 +491,17 @@ class MissionControl:
             return CameraFrame(response.content, int(response.headers["X-Acquired-Timestamp-Ns"]),
                                int(response.headers["X-Frame-Sequence"]))
 
-    def control(self, label="sdk"):
+    def control(self, label="sdk", *, mode=None, kind="axes"):
         """Acquire exclusive control; context exit requests standby if moving.
 
         Renew explicitly before the returned lease expires. State polling does
         not renew control and this SDK starts no background heartbeat thread.
         """
-        handle = Control(self, self._command("acquire", label=label))
+        if label == "simulation" or mode not in (None, "live"):
+            raise ValueError("Surveyor requires a connected controller and supports live mode only")
+        if kind not in ("axes", "thrusters"):
+            raise ValueError("Choose axes or thrusters")
+        handle = Control(self, self._command("acquire", label=label), kind=kind)
         self._controls.add(handle)
         return handle
 
@@ -428,9 +514,11 @@ class MissionControl:
         return self._command("power", device="thrusters", enabled=False)
 
     def reset_stop(self):
+        """Request that the controller clear the software stop latch."""
         return self._command("reset_stop")
 
     def close(self):
+        """Release outstanding control leases and close the client connection."""
         if self._closed:
             return
         errors = []
@@ -439,7 +527,10 @@ class MissionControl:
                 control.release()
             except Exception as exc:
                 errors.append(exc)
-        self.http.close()
+        if self._transport is not None:
+            self._transport.close()
+        else:
+            self.http.close()
         self._closed = True
         if errors:
             raise ExceptionGroup("Surveyor control release failed", errors)

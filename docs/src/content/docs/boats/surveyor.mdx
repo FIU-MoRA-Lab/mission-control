@@ -1,0 +1,32 @@
+---
+title: SeaRobotics — Surveyor
+description: Connect Surveyor GPS and prepare the operator connection for motion.
+---
+
+Surveyor sends GPS separately from its driving commands. You can see its position even when another operator has control. Surveyor uses real hardware and has no simulation mode.
+
+## Using Direct
+
+The usual laptop address is `192.168.0.200/24`. Connect to the controller’s network. On macOS the launcher sets the laptop address. On other systems set it first.
+
+```sh
+uv run mission-control --transport direct --boat surveyor
+```
+
+Keep the window open for Python. The default controller is `192.168.0.50`. Mission Control reads GPS on port 8200 and uses port 8001 for the operator connection.
+
+## Using ROS
+
+Follow [the ROS installation](../../start/ros/) with `--boat surveyor`. Use the onboard computer’s SSH address. That computer needs to reach the controller at `192.168.0.50` on ports 8200 and 8001.
+
+```sh
+uv run mission-control --transport ros --boat surveyor
+```
+
+## Before you drive
+
+1. Check the position on the map and try **Record** and **Pause & Save**.
+2. Close any competing operator connection before switching between Direct and ROS. For ROS, [enable motion](../../start/ros/#enable-or-disable-motion) when ready. Confirm that the operator connection is current and has control authority.
+3. For waypoint missions, choose a safe recovery point and check the route thrust on the map. You can also add `--recovery LAT LON` to the deployment command, using your own coordinates in decimal degrees.
+
+Continue to [your first Python script](../../sdk/overview/). For Surveyor sensor and route tools, see [Surveyor-specific commands](../../sdk/surveyor/).

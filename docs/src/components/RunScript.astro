@@ -1,0 +1,24 @@
+---
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+interface Props { file: string }
+const { file } = Astro.props;
+const boats = ['Heron', 'BlueBoat', 'Surveyor'];
+---
+
+<Tabs syncKey="mission-boat">
+  {boats.map(boat => (
+    <TabItem label={boat}>
+      <Tabs syncKey="mission-transport">
+        <TabItem label="Direct">
+          <p>Leave the {boat} window open. Run this in a second terminal.</p>
+          <Code lang="sh" code={`uv run mission-control --transport direct --boat ${boat.toLowerCase()} run ${file}`} />
+        </TabItem>
+        <TabItem label="ROS">
+          <p>Start the onboard services on {boat}. You can leave the window closed.</p>
+          <Code lang="sh" code={`uv run mission-control --transport ros --boat ${boat.toLowerCase()} run ${file}`} />
+        </TabItem>
+      </Tabs>
+    </TabItem>
+  ))}
+</Tabs>

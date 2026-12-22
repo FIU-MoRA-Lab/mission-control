@@ -64,10 +64,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--host, --port, --log and --no-sensors require --boat surveyor.".into());
     }
     let token = re_viewer::MainThreadToken::i_promise_i_am_on_the_main_thread();
-    let telemetry = viewer::telemetry_receiver()?;
-    let receiver = telemetry.messages;
-    let _server = telemetry.server;
-    let url = telemetry.url;
+    let ros_transport = std::env::var("MISSION_CONTROL_TRANSPORT").as_deref() == Ok("ros");
+    let (receiver, _server, url, ros_recording) = if ros_transport && boat == "surveyor" {
+        let (recording, receiver) = viewer::in_process_telemetry()?;
+        (receiver, None, String::new(), Some(recording))
+    } else {
+        let telemetry = viewer::telemetry_receiver()?;
+        (
+            telemetry.messages,
+            Some(telemetry.server),
+            telemetry.url,
+            None,
+        )
+    };
     let (requests_tx, requests_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
     let ui_lease = UiLease::new();
@@ -81,15 +90,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))?;
     }
     let worker = std::thread::spawn(move || {
-        bridge::run_backend(
-            url,
-            requests_rx,
-            events_tx,
-            worker_lease,
-            worker_joystick,
-            args,
-            boat,
-        )
+        if let Some(recording) = ros_recording {
+            bridge::ros::run(requests_rx, events_tx, recording)
+        } else {
+            bridge::run_backend(
+                url,
+                requests_rx,
+                events_tx,
+                worker_lease,
+                worker_joystick,
+                args,
+                boat,
+            )
+        }
     });
     let mut options = re_viewer::native::eframe_options(None);
     options.viewport = options
@@ -116,6 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 live_joystick,
                 recording.is_some(),
                 boat,
+                ros_transport,
             )))
         }),
     );

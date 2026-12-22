@@ -13,6 +13,7 @@ use std::{
 pub(crate) struct MissionControl {
     pub(crate) terminal: crate::terminal::TerminalPane,
     pub(crate) boat: &'static str,
+    pub(crate) ros_transport: bool,
     pub(crate) viewer: re_viewer::App,
     pub(crate) requests: mpsc::Sender<Request>,
     pub(crate) events: mpsc::Receiver<Event>,
@@ -64,11 +65,13 @@ impl MissionControl {
         live_joystick: LiveJoystick,
         opening_recording: bool,
         boat: &'static str,
+        ros_transport: bool,
     ) -> Self {
         let (map_state, map_actions) = crate::ui::map_controls::install();
         Self {
             terminal: Default::default(),
             boat,
+            ros_transport,
             viewer,
             requests: requests_tx,
             events: events_rx,

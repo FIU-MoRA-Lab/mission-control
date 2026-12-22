@@ -1,0 +1,19 @@
+[Unit]
+Description=Start BlueBoat Mission Control once its radio address is ready
+Wants=docker.service network-online.target
+After=docker.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Docker can finish restoring containers before BlueOS assigns the radio IP.
+# Only retry this container. Leave Docker's other services and bindings alone.
+ExecStartPre=/bin/sh -ec 'ip -4 -o addr show | grep -Fq " inet 192.168.2.2/"'
+ExecStart=/bin/sh -ec 'test "$(docker inspect -f "{{.State.Running}}" mission-control-blueboat)" = true || docker start mission-control-blueboat'
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=45s
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

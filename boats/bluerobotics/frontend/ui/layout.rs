@@ -22,9 +22,20 @@ impl MissionControl {
                 ui.add_space(top_bar_style.indent);
                 ui.heading("MISSION CONTROL");
                 ui.label(self.boat.to_uppercase());
+                egui::Frame::new()
+                    .fill(ui.visuals().widgets.inactive.bg_fill)
+                    .corner_radius(4)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(if self.ros_transport { "ROS" } else { "DIRECT" })
+                                .small()
+                                .strong(),
+                        );
+                    });
                 if ui
                     .add_enabled(
-                        self.ready,
+                        self.ready && self.state["commands_enabled"].as_bool() != Some(false),
                         accent_button(
                             "KILL SWITCH · Esc",
                             RED,
@@ -44,16 +55,61 @@ impl MissionControl {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.horizontal(|ui| {
                 let status = self.state["recording_status"].as_str().unwrap_or("paused").to_owned();
-                if status != "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new((RECORD_ICON, "Record"))).clicked() {
+                let recorder_ready = self.ready
+                    && (!self.ros_transport || self.state["recording_available"].as_bool() == Some(true));
+                if self.ros_transport {
+                    if let Some(error) = self.state["recording_error"].as_str().filter(|error| !error.is_empty()) {
+                        ui.label("Recorder error").on_hover_text(error);
+                    }
+                }
+                if status != "recording" && ui.add_enabled(recorder_ready && !self.recording_busy && !self.quitting, egui::Button::new((RECORD_ICON, "Record"))).clicked() {
                     self.command("recording_control", json!({"operation":"record"}));
                 }
-                if status == "recording" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new((re_ui::icons::PAUSE, "Pause"))).clicked() {
+                if status == "recording" && ui.add_enabled(recorder_ready && !self.recording_busy && !self.quitting, egui::Button::new((re_ui::icons::PAUSE, "Pause"))).clicked() {
                     self.command("recording_control", json!({"operation":"pause"}));
                 }
-                if status != "saved" && ui.add_enabled(self.ready && !self.recording_busy && !self.quitting, egui::Button::new((re_ui::icons::DOWNLOAD, "Pause & Save"))).clicked() {
+                if status != "saved" && ui.add_enabled(recorder_ready && !self.recording_busy && !self.quitting, egui::Button::new((re_ui::icons::DOWNLOAD, "Pause & Save"))).clicked() {
                     self.command("recording_control", json!({"operation":"save"}));
                 }
-                ui.label(match status.as_str() { "recording" => "Files: recording", "saved" => "Files: saved", _ => "Files: paused" });
+                if self.state["mavlink_archive"].is_object() {
+                    ui.label(format!("Manual session · {status}"));
+                } else {
+                ui.label(if self.ros_transport && !recorder_ready {
+                    "Pi recorder unavailable"
+                } else {
+                    match status.as_str() {
+                        "recording" => "Files: recording",
+                        "saved" => "Files: saved",
+                        "error" => "Files: error",
+                        _ => "Files: paused",
+                    }
+                });
+                }
+                if self.state["mavlink_archive"].is_object() {
+                    ui.separator();
+                    let archive = &self.state["mavlink_archive"];
+                    let dropped = archive["dropped"].as_u64().unwrap_or(0);
+                    let error = archive["error"].as_str().unwrap_or("");
+                    if !error.is_empty() || dropped > 0 {
+                        ui.colored_label(RED, format!("MAVLink · {dropped} dropped")).on_hover_text(error);
+                    } else if archive["active"] == true {
+                        ui.label("MAVLink · recording onboard");
+                    } else {
+                        ui.label("MAVLink · waiting for data");
+                    }
+                    let download = &self.state["recording_download"];
+                    let folder = download["folder"].as_str().unwrap_or("");
+                    let clicked = ui.add_enabled(self.ready && !self.quitting && download["busy"] != true,
+                        egui::Button::new((re_ui::icons::DOWNLOAD, "Download recordings")))
+                        .on_hover_text(format!("Copy new MAVLink files to {folder}. Sensor bags stay onboard."))
+                        .clicked();
+                    if let Some(message) = download["message"].as_str().filter(|s| !s.is_empty()) {
+                        ui.small(message).on_hover_text(folder);
+                    }
+                    if clicked {
+                        self.command("download_recordings", json!({}));
+                    }
+                }
                 if self.state["fleet_archive"]["enabled"].as_bool().unwrap_or(false) {
                     let error = self.state["fleet_archive"]["error"].as_str().unwrap_or("");
                     if error.is_empty() {

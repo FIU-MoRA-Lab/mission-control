@@ -1,0 +1,8 @@
+[Unit]
+Description=Check BlueBoat UTC after boot and every minute
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=2s
+[Install]
+WantedBy=timers.target

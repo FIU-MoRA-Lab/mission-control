@@ -55,6 +55,16 @@ class McapLogger:
             self._writer.flush()
             self._file.flush()
 
+    def abort(self):
+        """Abandon the partial file after a write failure."""
+        self.closed = True
+        self._writer = None
+        if self._file:
+            try:
+                self._file.close()
+            except OSError:
+                pass
+
     def close(self):
         if self.closed: return
         self.closed = True

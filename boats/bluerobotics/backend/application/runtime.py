@@ -57,13 +57,23 @@ class ApplicationRuntime:
                                       missions=self.missions, ownership=self.manual,
                                       execution_mode=lambda: getattr(self, "execution_mode", None))
 
-    def start(self):
+    def start(self, *, locate_desktop=True):
         self.vehicle.start()
         if self.gamepad:
             self.gamepad.start()
         self.streamer.start()
         self.worker.start()
-        threading.Thread(target=self._locate_desktop, daemon=True).start()
+        if locate_desktop:
+            threading.Thread(target=self._locate_desktop, daemon=True).start()
+
+    def start_simulation(self):
+        """Start local simulation without a vehicle transport."""
+        self.vehicle.lat, self.vehicle.lon = self.geometry._lake_outline[0]
+        self.vehicle.mode_str = "DEMO"
+        if self.gamepad:
+            self.gamepad.start()
+        self.streamer.start()
+        self.worker.start()
 
     def _locate_desktop(self):
         try:
@@ -229,6 +239,23 @@ class ApplicationRuntime:
             return self.execution.display_state(snapshot)
 
     def command(self, action, data):
+        if action == "mode":
+            mode = data.get("mode")
+            if getattr(self,"testing_without_gps",False) and mode == "AUTO":
+                raise ValueError("AUTO mode is disabled in no-GPS motor test mode")
+            if mode not in {"MANUAL", "HOLD", "AUTO"}:
+                raise ValueError("Unsupported mode")
+            with self._commands:
+                if self._closing:
+                    raise ValueError("Ground station is shutting down")
+                if self.vehicle.emergency_stopped or self.execution.stopping:
+                    raise ValueError("Wait for stop completion and reset before changing modes")
+                self.execution.takeover("Operator mode change")
+                self.manual.active = False
+                self.manual.zero()
+                if not self.vehicle.set_mode(mode):
+                    raise ValueError(f"Could not select {mode}")
+            return {"ok": True}
         # File decoding must not block state polling or the manual-input lease.
         if action == "load_mcap":
             return load_recording(file_path(data))
@@ -267,6 +294,8 @@ class ApplicationRuntime:
                 c.emergency_stopped = False
                 c.set_status_msg("[SAFETY] Kill switch reset. Controls remain idle until explicitly enabled.")
                 return {"ok": True}
+            if action in {"arm", "disarm"} and (getattr(self, "execution_mode", None) == "live" or c.has_connection):
+                return self.commands.command("vehicle_action", {"command": action})
             if action == "sdk":
                 try:
                     return self.commands.command(data.get("operation"), data)

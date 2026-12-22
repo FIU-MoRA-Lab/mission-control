@@ -1,0 +1,24 @@
+---
+title: Choose your connection
+description: Decide where to run Mission Control and where to keep recordings.
+---
+
+You need **one connection** and **one boat profile**. Both connections open the same Mission Control window and run the same Python scripts.
+
+## Where should the recording stay?
+
+| If you want to… | Start here | Files stay on |
+| --- | --- | --- |
+| Plug in your laptop and try a boat | [Direct connection](../direct/) | Your laptop |
+| Keep recording when the radio drops | [ROS connection](../ros/) | The onboard computer |
+
+Choose Direct for the offline demo. Choose ROS if you already have Mission Control running onboard or want to install it there. You can switch later by closing the first connection and changing `--transport`.
+
+## Which boat are you using?
+
+Once you’ve picked a connection, follow just the page for your boat.
+
+- [Blue Robotics — Heron and BlueBoat](../../boats/bluerobotics/) covers MAVLink, GPS and manual control.
+- [SeaRobotics — Surveyor](../../boats/surveyor/) covers the operator connection, GPS and a recovery point.
+
+When you can see the boat’s position, [record five seconds of GPS with Python](../../sdk/overview/).

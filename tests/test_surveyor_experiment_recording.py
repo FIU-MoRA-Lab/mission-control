@@ -38,6 +38,12 @@ class ExperimentRecordingTests(unittest.TestCase):
         self.mc.state = self.backend.state
         self.mc._command = lambda action, **data: self.backend.command(action, data)
 
+    def test_shared_record_context_exposes_run_directory(self):
+        with self.mc.record("shared") as run:
+            self.assertEqual(run.directory.name, run.id)
+            self.assertTrue(self.recorder.recording)
+        self.assertEqual(json.loads((run.directory / "manifest.json").read_text())["status"], "completed")
+
     def test_paused_manual_recording_gets_independent_batch_with_mission_events(self):
         self.assertFalse(self.recorder.recording)
         directories = []

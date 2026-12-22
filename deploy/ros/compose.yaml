@@ -1,0 +1,68 @@
+services:
+  router:
+    image: mission-control-ros:bench
+    build:
+      context: ../..
+      dockerfile: deploy/ros/Dockerfile
+      target: ros
+    command: ["ros2", "run", "rmw_zenoh_cpp", "rmw_zenohd"]
+    environment:
+      ZENOH_CONFIG_OVERRIDE: 'connect/endpoints=${ZENOH_PEERS:-[]};connect/timeout_ms=100;connect/exit_on_failure=false'
+    ports:
+      - "${ZENOH_BIND_IP:-127.0.0.1}:${ZENOH_PORT:-7447}:7447"
+    init: true
+    restart: unless-stopped
+
+  onboard-router:
+    image: mission-control-ros:bench
+    network_mode: "service:router"
+    depends_on: [router]
+    command: ["ros2", "run", "rmw_zenoh_cpp", "rmw_zenohd"]
+    environment:
+      ZENOH_CONFIG_OVERRIDE: 'listen/endpoints=["tcp/127.0.0.1:7448"]'
+    init: true
+    restart: unless-stopped
+
+  recorder:
+    image: mission-control-ros-recorder:bench
+    build:
+      context: ../..
+      dockerfile: deploy/ros/Dockerfile
+      target: recorder
+    network_mode: "service:router"
+    depends_on: [onboard-router]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      MISSION_CONTROL_ONBOARD_ZENOH: tcp/127.0.0.1:7448
+      ZENOH_ROUTER_CHECK_ATTEMPTS: "-1"
+      MISSION_CONTROL_DATA_DIR: /data
+      MISSION_CONTROL_ROS_NAMESPACE: /${BOAT_ID:-bench}
+      MISSION_CONTROL_ROS_TOPICS: /config/topics.json
+      MISSION_CONTROL_BAG_SEGMENT_SECONDS: ${BAG_SEGMENT_SECONDS:-60}
+    volumes:
+      - "${BOAT_DATA:-../../state/ros-${BOAT_ID:-bench}}:/data"
+      - "${ROS_TOPICS_FILE:-./topics.json}:/config/topics.json:ro"
+
+  motion:
+    image: mission-control-ros-pi:bench
+    build:
+      context: ../..
+      dockerfile: deploy/ros/Dockerfile
+      target: pi
+    network_mode: "service:router"
+    depends_on: [router, onboard-router]
+    init: true
+    restart: unless-stopped
+    environment:
+      MISSION_CONTROL_DATA_DIR: /data
+      MISSION_CONTROL_ROS_NAMESPACE: /${BOAT_ID:-bench}
+      MISSION_CONTROL_ENABLE_MOTION: "${ENABLE_MOTION:-0}"
+      MISSION_CONTROL_VEHICLE_PROFILE: ${BOAT_PROFILE:-heron}
+      MISSION_CONTROL_ROS_TOPICS: /config/topics.json
+      MISSION_CONTROL_ONBOARD_ZENOH: tcp/127.0.0.1:7448
+      ZENOH_ROUTER_CHECK_ATTEMPTS: "-1"
+    volumes:
+      - "${BOAT_DATA:-../../state/ros-${BOAT_ID:-bench}}:/data"
+      - "${ROS_TOPICS_FILE:-./topics.json}:/config/topics.json:ro"
