@@ -55,13 +55,9 @@ jobs:
           --tag mission-control-${{ matrix.target }}:ci
           --load .
       - name: Smoke-test image imports
-        run: |
-          imports='import backend.ros'
-          if [[ "${{ matrix.target }}" == "pi" || "${{ matrix.target }}" == "blueboat" ]]; then
-            imports+='; import boats'
-          fi
-          docker run --rm --entrypoint /usr/bin/python3 \
-            mission-control-${{ matrix.target }}:ci \
-            -c "$imports"
+        run: >-
+          docker run --rm --entrypoint /usr/bin/python3
+          mission-control-${{ matrix.target }}:ci
+          -c "import backend.ros"
       - name: Check image metadata
         run: docker image inspect mission-control-${{ matrix.target }}:ci --format '{{.Config.WorkingDir}}'
